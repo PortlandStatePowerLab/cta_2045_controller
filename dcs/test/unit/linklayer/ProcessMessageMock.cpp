@@ -133,9 +133,10 @@ void ProcessMessageMock::processBasicMessage(ILinkLayerCommSend *linkLayer, cea2
 	basicCount++;
 }
 
-void ProcessMessageMock::processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader* message)
+bool ProcessMessageMock::processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader* message)
 {
 	intermediateCount++;
+	return true;
 }
 
 void ProcessMessageMock::processDataLinkMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader* message)

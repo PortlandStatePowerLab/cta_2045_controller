@@ -119,7 +119,7 @@ public:
 	virtual void processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
 
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
-	virtual void processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
+	virtual bool processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
 	virtual void processDataLinkMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
 
 	virtual void processIncompleteMessage(ILinkLayerCommSend *linkLayer, const unsigned char *buffer, unsigned int numBytes);

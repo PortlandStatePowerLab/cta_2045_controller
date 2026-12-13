@@ -84,6 +84,12 @@ above it completes with `payload_too_large` before transmission. If the
 query fails, startup continues with the peer limit unknown. The query and
 reply are recorded in `cta_events.csv`.
 
+Intermediate response handlers validate the fields they decode. A malformed
+reply that passed link checks can receive a Link ACK and still complete the
+request as `invalid_response`. A valid Commodity Read error reply retains
+its application status in `cta_events.csv`. Only successful replies with
+complete commodity records contribute measurements to the commodity CSV.
+
 Temperature setpoints are supported by the bundled library as intermediate
 GET/SET messages (Opcode1 `0x03`, Opcode2 `0x03`). In the interactive menu,
 `j` requests setpoints and `w` sends a SET. The SET prompt

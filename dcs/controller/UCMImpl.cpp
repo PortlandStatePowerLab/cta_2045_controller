@@ -616,6 +616,9 @@ void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* messag
 		"",
 		std::to_string(static_cast<int>(responseCode)),
 		responseName);
+	if (responseCode != 0)
+		return;
+
 	lock_guard<mutex> logLock(m_commodityLogMutex);
 	const char* csvLogPath = commodityLogPath();
 	struct stat logFileInfo;

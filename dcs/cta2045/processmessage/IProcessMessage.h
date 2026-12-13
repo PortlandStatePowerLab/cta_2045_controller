@@ -125,7 +125,8 @@ public:
 	virtual void processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;
 
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic) = 0;
-	virtual void processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;
+	// Returns true if the application payload was recognized and accepted for decoding.
+	virtual bool processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;
 	virtual void processDataLinkMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;
 
 	virtual void processInvalidMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;

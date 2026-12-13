@@ -237,8 +237,10 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	}
 	else if (messageHeader->isIntermediateMessage())
 	{
-		m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
-		if (messageHeader->getLength() < 3)
+		const bool valid = m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
+		if (valid && messageHeader->getLength() < 3)
+			return false; // A valid inbound request can arrive while waiting for a reply.
+		if (!valid)
 		{
 			response->setResponseCode(ResponseCode::INVALID_RESPONSE);
 			return true;

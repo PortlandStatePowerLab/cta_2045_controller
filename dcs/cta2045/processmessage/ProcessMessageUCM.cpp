@@ -103,6 +103,7 @@
 
 #include "ProcessMessageUCM.h"
 #include "../util/Checksum.h"
+#include <cstring>
 
 namespace cea2045 {
 
@@ -228,23 +229,25 @@ void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea20
 
 //======================================================================================
 
-void ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message)
+bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message)
 {
 	if (!m_ucm->isMessageTypeSupported(MessageTypeCode::INTERMEDIATE))
 	{
 		linkLayer->sendLinkLayerNak(LinkLayerNakCode::REQUEST_NOT_SUPPORTED);
-		return;
+		return false;
 	}
 
-	if (message->getLength() < 2)
-	{
-		linkLayer->sendLinkLayerNak(LinkLayerNakCode::REQUEST_NOT_SUPPORTED);
-		return;
-	}
+	const unsigned short length = message->getLength();
+	const auto acknowledgeMalformedReply = [&] {
+		linkLayer->sendLinkLayerAck();
+		return false;
+	};
+	if (length < 2)
+		return acknowledgeMalformedReply();
 
-	cea2045Intermediate *intermediate = (cea2045Intermediate *)message;
-
-	unsigned short intermediateType = *((unsigned short *)(&(intermediate->opCode1)));
+	const auto* payload = reinterpret_cast<const unsigned char*>(message) + sizeof(cea2045MessageHeader);
+	unsigned short intermediateType;
+	std::memcpy(&intermediateType, payload, sizeof(intermediateType));
 
 	IntermediateTypeCode intermediateTypeCode = ConvertEnums::convertIntermediateType(intermediateType);
 
@@ -252,7 +255,7 @@ void ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 	{
 		case IntermediateTypeCode::GET_UTC_TIME_REQUEST:
 		{
-			if (message->getLength() == 2)
+			if (length == 2)
 			{
 				linkLayer->sendLinkLayerAck();
 
@@ -274,59 +277,63 @@ void ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 				response.setChecksum();
 
 				linkLayer->sendResponse((unsigned char*)&response, sizeof(response));
+				return true;
 			}
-			else
-			{
-				linkLayer->sendLinkLayerNak(LinkLayerNakCode::REQUEST_NOT_SUPPORTED);
-			}
-
-			break;
+			return acknowledgeMalformedReply();
 		}
 
 		case IntermediateTypeCode::INFO_RESPONSE:
 		{
+			if (length < 3)
+				return acknowledgeMalformedReply();
+
 			cea2045DeviceInfoResponse *infoResponse = (cea2045DeviceInfoResponse *)message;
 
 			m_ucm->processDeviceInfoResponse(infoResponse);
 
 			linkLayer->sendLinkLayerAck();
 
-			break;
+			return true;
 		}
 
 		case IntermediateTypeCode::COMMODITY_RESPONSE:
 		{
 			cea2045CommodityResponse *commodityResponse = (cea2045CommodityResponse *)message;
 
+			if (!commodityResponse->hasValidPayload())
+				return acknowledgeMalformedReply();
+
 			m_ucm->processCommodityResponse(commodityResponse);
 
 			linkLayer->sendLinkLayerAck();
 
-			break;
+			return true;
 		}
 
 		case IntermediateTypeCode::SET_ENERGY_PRICE_RESPONSE:
 		{
+			if (length < 3)
+				return acknowledgeMalformedReply();
+
 			cea2045IntermediateResponse *intermediateResponse = (cea2045IntermediateResponse *)message;
 
 			m_ucm->processSetEnergyPriceResponse(intermediateResponse);
 
 			linkLayer->sendLinkLayerAck();
 
-			break;
+			return true;
 		}
 
         case IntermediateTypeCode::GET_SET_TEMPERATURE_OFFSET_RESPONSE:
         {
-            const unsigned short length = message->getLength();
-            const unsigned char* payload = reinterpret_cast<const unsigned char*>(message) + 4;
             m_ucm->processTemperatureOffsetPayload(payload, length);
             if (length == 3)
                 m_ucm->processSetTemperatureOffsetResponse(reinterpret_cast<cea2045IntermediateResponse*>(message));
             else if ((length == 5 || length == 6) && payload[2] == 0 && payload[4] <= 1)
                 m_ucm->processGetTemperatureOffsetResponse(reinterpret_cast<cea2045GetTemperateOffsetResponse*>(message));
             linkLayer->sendLinkLayerAck();
-            break;
+            return length == 3 || (length > 3 && payload[2] != 0)
+                || ((length == 5 || length == 6) && payload[4] <= 1);
         }
 
 		case IntermediateTypeCode::GET_SET_SETPOINT_RESPONSE:
@@ -357,87 +364,79 @@ void ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 
 				linkLayer->sendLinkLayerAck();
 			}
+			else
+				return acknowledgeMalformedReply();
 
-			break;
+			return true;
 		}
 
 		case IntermediateTypeCode::GET_PRESENT_TEMPERATURE_RESPONSE:
 		{
-			const unsigned short length = message->getLength();
-			// Read the status only after confirming that byte 3 exists.
-			const int code = length >= 3
-				? reinterpret_cast<const unsigned char*>(message)[6] : -1;
+			const int code = length >= 3 ? payload[2] : -1;
 			if (code > 0)
-			{
-				// Error replies can omit temperature data. Never interpret it.
 				m_ucm->processPresentTemperatureStatus(code, length, false);
-			}
-			else if (code == 0 && length == 8)
-			{
-				cea2045GetPresentTemperatureResponse* response =
-					reinterpret_cast<cea2045GetPresentTemperatureResponse*>(message);
-				if (response->units <= 1)
-					m_ucm->processGetPresentTemperatureResponse(response);
-				else
-					m_ucm->processPresentTemperatureStatus(code, length, true);
-			}
+			else if (code == 0 && length == 8 && payload[5] <= 1)
+				m_ucm->processGetPresentTemperatureResponse(
+					reinterpret_cast<cea2045GetPresentTemperatureResponse*>(message));
 			else
+			{
 				m_ucm->processPresentTemperatureStatus(code, length, true);
-
-			// Receipt ACK does not imply the payload was understood.
+				return acknowledgeMalformedReply();
+			}
 			linkLayer->sendLinkLayerAck();
-
-			break;
+			return true;
 		}
 
 		case IntermediateTypeCode::START_CYCLING_RESPONSE:
 		{
+			if (length < 3)
+				return acknowledgeMalformedReply();
+
 			cea2045IntermediateResponse *intermediateResponse = (cea2045IntermediateResponse *)message;
 
 			m_ucm->processStartCyclingResponse(intermediateResponse);
 
 			linkLayer->sendLinkLayerAck();
 
-			break;
+			return true;
 		}
 
 		case IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE:
 		{
+			if (length < 3)
+				return acknowledgeMalformedReply();
+
 			cea2045IntermediateResponse *intermediateResponse = (cea2045IntermediateResponse *)message;
 
 			m_ucm->processTerminateCyclingResponse(intermediateResponse);
 
 			linkLayer->sendLinkLayerAck();
 
-			break;
+			return true;
 		}
 		case IntermediateTypeCode::ADVANCED_LOAD_UP_RESPONSE:
 		{
-			const unsigned short payloadLength = message->getLength();
-			if (payloadLength == 3)
+			if (length == 3)
 			{
 				cea2045IntermediateResponse *response =
 					(cea2045IntermediateResponse *)message;
 				m_ucm->processSetAdvancedLoadUpResponse(response);
 			}
-			else if (payloadLength >= 8)
+			else if (length >= 8)
 			{
 				cea2045GetAdvancedLoadUpResponse *response =
 					(cea2045GetAdvancedLoadUpResponse *)message;
-				m_ucm->processGetAdvancedLoadUpResponse(response, payloadLength);
+				m_ucm->processGetAdvancedLoadUpResponse(response, length);
 			}
 			else
-			{
-				linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
-				break;
-			}
+				return acknowledgeMalformedReply();
 			linkLayer->sendLinkLayerAck();
-			break;
+			return true;
 		}
 
 		default:
 			linkLayer->sendLinkLayerNak(LinkLayerNakCode::REQUEST_NOT_SUPPORTED);
-			break;
+			return false;
 	}
 }
 

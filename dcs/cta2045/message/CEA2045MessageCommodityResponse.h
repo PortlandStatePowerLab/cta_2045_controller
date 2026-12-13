@@ -156,22 +156,33 @@ struct cea2045CommodityResponse
 	MACRO_LENGTH
 	MACRO_CHECKSUM
 
+	static constexpr unsigned int responseHeaderBytes = 3;
+
+	bool hasValidPayload()
+	{
+		const auto length = getLength();
+		return length >= responseHeaderBytes
+			&& (responseCode != 0 || (length - responseHeaderBytes) % sizeof(cea2045CommodityData) == 0);
+	}
+
 	unsigned short getCommodityDataCount()
 	{
-		return (getLength() / sizeof(cea2045CommodityData));
+		if (!hasValidPayload() || responseCode != 0)
+			return 0;
+		return (getLength() - responseHeaderBytes) / sizeof(cea2045CommodityData);
 	}
 
 	cea2045CommodityData *getCommodityData(int index)
 	{
 		int count = getCommodityDataCount();
 
-		if (index > count - 1)
+		if (index < 0 || index >= count)
 			return nullptr;
 
 		unsigned char *buffer = (unsigned char *)(&msgType1);
 
 		// commodity response header is 7 bytes
-		return (cea2045CommodityData *)((buffer + 7) + index * sizeof(cea2045CommodityData));
+		return (cea2045CommodityData *)((buffer + 4 + responseHeaderBytes) + index * sizeof(cea2045CommodityData));
 	}
 
 }__attribute__((packed));

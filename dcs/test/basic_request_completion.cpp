@@ -164,6 +164,66 @@ static void checkPayloadLimits()
     assert(fits.get().responesCode == ResponseCode::OK);
 }
 
+class PayloadReceiver : public UCMImpl
+{
+public:
+    void processCommodityResponse(cea2045CommodityResponse* message) override
+    {
+        ++commodityReplies;
+        records = message->getCommodityDataCount();
+        assert(message->getCommodityData(-1) == nullptr);
+        assert(message->getCommodityData(records) == nullptr);
+    }
+
+    void processDeviceInfoResponse(cea2045DeviceInfoResponse*) override { ++infoReplies; }
+
+    int commodityReplies = 0;
+    int infoReplies = 0;
+    int records = 0;
+};
+
+static void checkIntermediatePayloads()
+{
+    LinkLayerMock link;
+    PayloadReceiver receiver;
+    ProcessMessageUCM processor(&receiver);
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto exchangeReply = [&](const Bytes& payload, bool commodity = true) {
+        auto frame = makeFrame(0x08, 0x02, payload);
+        link.bufferResponse(frame.data(), frame.size(), false);
+        auto result = commodity ? device.intermediateGetCommodity() : device.intermediateGetDeviceInformation();
+        device.processNextRequest();
+        return result.get();
+    };
+
+    assert(exchangeReply({0x06, 0x80}).responesCode == ResponseCode::INVALID_RESPONSE);
+    Bytes partialRecord(13, 0);
+    partialRecord[0] = 0x06;
+    partialRecord[1] = 0x80;
+    assert(exchangeReply(partialRecord).responesCode == ResponseCode::INVALID_RESPONSE);
+    assert(receiver.commodityReplies == 0);
+    assert(link.sendLinkLayerAckCount == 2);
+    assert(link.sendLinkLayerNakCount == 0);
+
+    auto error = exchangeReply({0x06, 0x80, 1});
+    assert(error.responesCode == ResponseCode::OK && error.hasIntermediateResponseCode);
+    assert(error.intermediateResponseCode == 1);
+    assert(receiver.commodityReplies == 1 && receiver.records == 0);
+
+    Bytes oneRecord{0x06, 0x80, 0};
+    oneRecord.resize(3 + sizeof(cea2045CommodityData), 0);
+    assert(exchangeReply(oneRecord).responesCode == ResponseCode::OK);
+    assert(receiver.commodityReplies == 2 && receiver.records == 1);
+    oneRecord.push_back(0);
+    assert(exchangeReply(oneRecord).responesCode == ResponseCode::INVALID_RESPONSE);
+    assert(receiver.commodityReplies == 2);
+
+    assert(exchangeReply({0x01, 0x81}, false).responesCode == ResponseCode::INVALID_RESPONSE);
+    assert(receiver.infoReplies == 0);
+    assert(exchangeReply({0x01, 0x81, 1}, false).responesCode == ResponseCode::OK);
+    assert(receiver.infoReplies == 1);
+}
+
 int main()
 {
     assert(exchange(false, {{APP_ACK, SHED}}).responesCode == ResponseCode::OK);
@@ -179,4 +239,5 @@ int main()
     assert(exchange(true, {{APP_ACK, OPER_STATE_REQ}, {OPER_STATE_RESP, 4}}).responesCode == ResponseCode::OK);
     checkOutboundReplies();
     checkPayloadLimits();
+    checkIntermediatePayloads();
 }
