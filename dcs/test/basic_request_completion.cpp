@@ -64,6 +64,8 @@ public:
         if (shortResponseWrite && length == 8)
             --length;
         sent.emplace_back(buffer, buffer + length);
+        if (!replyOnSend.empty())
+            incoming.swap(replyOnSend);
         return length;
     }
     int recv(unsigned char* buffer, int length, int) override
@@ -78,6 +80,7 @@ public:
     }
 
     Bytes incoming;
+    Bytes replyOnSend;
     std::vector<Bytes> sent;
     bool shortResponseWrite;
 };
@@ -244,6 +247,67 @@ static void checkChecksumAlignment()
     assert(!Checksum::validate(nullptr, 2));
 }
 
+static void checkSerialFrameRecovery()
+{
+    const Bytes linkAck{0x06, 0x00};
+    const Bytes valid = makeFrame(0x08, 0x01, {APP_ACK, SHED});
+    const Bytes overrideNotice = makeFrame(0x08, 0x01, {CUST_OVERRIDE, 1});
+    auto corrupt = valid;
+    corrupt.back() ^= 1;
+
+    Bytes batch = linkAck;
+    batch.insert(batch.end(), corrupt.begin(), corrupt.end());
+    batch.insert(batch.end(), valid.begin(), valid.end());
+    const std::vector<Bytes> expectedBatch{{0x15, 0x03}, linkAck};
+    assert(receive(batch) == expectedBatch);
+
+    RecordingPort port(Bytes{}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    ReceiveBuffer buffer(MAX_PAYLOAD_BYTES + sizeof(cea2045MessageHeader) + sizeof(unsigned short));
+
+    // The Link ACK, matching application reply and part of an unsolicited
+    // frame all arrive in the same serial read.
+    port.replyOnSend = linkAck;
+    port.replyOnSend.insert(port.replyOnSend.end(), valid.begin(), valid.end());
+    port.replyOnSend.insert(port.replyOnSend.end(), overrideNotice.begin(), overrideNotice.begin() + 3);
+    auto result = device.basicShed(0);
+    device.recvOne(buffer);
+    assert(result.get().responesCode == ResponseCode::OK);
+    assert(buffer.getNumBytes() == 3);
+    assert(port.sent.size() == 2 && port.sent.back() == linkAck);
+
+    port.incoming.assign(overrideNotice.begin() + 3, overrideNotice.end());
+    device.recvOne(buffer);
+    assert(buffer.getNumBytes() == 0);
+    assert(port.sent.size() == 4 && port.sent[2] == linkAck);
+    assert(port.sent[3] == makeFrame(0x08, 0x01, {APP_ACK, CUST_OVERRIDE}));
+
+    port.sent.clear();
+    port.incoming = {0x08, 0x01, 0x10, 0x01};
+    device.recvOne(buffer);
+    port.incoming = valid; // Still in the rejected burst, before a quiet read.
+    device.recvOne(buffer);
+    const std::vector<Bytes> invalidLengthOnly{{0x15, 0x02}};
+    assert(port.sent == invalidLengthOnly);
+    device.recvOne(buffer); // No bytes available. Resume frame parsing.
+    port.incoming = valid;
+    device.recvOne(buffer);
+    assert(port.sent.size() == 2 && port.sent.back() == linkAck);
+
+    port.sent.clear();
+    CEA2045Device immediateTimeoutDevice(&link, &processor, 0);
+    port.incoming.assign(valid.begin(), valid.begin() + 3);
+    immediateTimeoutDevice.recvOne(buffer);
+    const std::vector<Bytes> timeoutOnly{{0x15, 0x05}};
+    assert(port.sent == timeoutOnly);
+    port.incoming = valid;
+    immediateTimeoutDevice.recvOne(buffer);
+    assert(port.sent.size() == 2 && port.sent.back() == linkAck);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -261,4 +325,5 @@ int main()
     checkOutboundReplies();
     checkPayloadLimits();
     checkIntermediatePayloads();
+    checkSerialFrameRecovery();
 }

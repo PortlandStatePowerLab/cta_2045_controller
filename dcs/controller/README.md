@@ -90,6 +90,13 @@ request as `invalid_response`. A valid Commodity Read error reply retains
 its application status in `cta_events.csv`. Only successful replies with
 complete commodity records contribute measurements to the commodity CSV.
 
+The serial receive path keeps partial frames across reads and processes
+multiple frames received together. A bad checksum rejects that frame while
+preserving later buffered frames. If the header declares an oversized payload,
+the receiver sends an Invalid Length Link NAK and discards the rest of the
+serial burst until a quiet read of up to 100 ms. Traffic received in that
+burst can be lost because the stream has no start-of-frame marker.
+
 Temperature setpoints are supported by the bundled library as intermediate
 GET/SET messages (Opcode1 `0x03`, Opcode2 `0x03`). In the interactive menu,
 `j` requests setpoints and `w` sends a SET. The SET prompt

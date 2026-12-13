@@ -260,168 +260,137 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 
 //======================================================================================
 
-bool CEA2045Device::processReceiveBuffer(ReceiveBuffer &receiveBuffer)
+CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
+	ReceiveBuffer &buffer, Message *pending)
 {
-	cea2045MessageHeader *messageHeader = (cea2045MessageHeader *)receiveBuffer.getBuffer();
+	auto *header = reinterpret_cast<cea2045MessageHeader *>(
+		const_cast<unsigned char *>(buffer.getBuffer()));
+	if (buffer.getNumBytes() < sizeof(cea2045Link))
+		return FrameResult::Incomplete;
 
-	if (receiveBuffer.getNumBytes() < 2)
-		return false;
-
-	// link layer ack/nak messages are only 2 bytes total (no length, no CRC, no payload)
-	if (receiveBuffer.getNumBytes() == 2 && messageHeader->isLinkLayerAckNak())
+	if (header->isLinkLayerAckNak())
 	{
-		// TODO: handle link layer ack/nak
-		m_processMessage->processLinkLayerAckNak(m_linkLayer, messageHeader, MessageCode::NONE);
-
-		return true;
+		m_processMessage->processLinkLayerAckNak(m_linkLayer, header, MessageCode::NONE);
+		buffer.consume(sizeof(cea2045Link));
+		return FrameResult::Processed;
 	}
 
-	if (receiveBuffer.getNumBytes() < sizeof(cea2045MessageHeader))
-		return false;
+	if (buffer.getNumBytes() < sizeof(*header))
+		return FrameResult::Incomplete;
 
-	if (messageHeader->getLength() > MAX_PAYLOAD_BYTES)
+	const auto payloadLength = header->getLength();
+	if (payloadLength > MAX_PAYLOAD_BYTES)
 	{
 		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
-		return true;
+		// There is no start marker to locate the next frame inside this data.
+		buffer.reset();
+		m_discardUntilIdle = true;
+		if (pending != nullptr)
+		{
+			pending->setResponseCode(ResponseCode::INVALID_RESPONSE);
+			return FrameResult::CompletedRequest;
+		}
+		return FrameResult::Processed;
 	}
 
-	// check for a complete message received
-	// length does not include the message header or the 2 byte crc
-	if (receiveBuffer.getNumBytes() != sizeof(cea2045MessageHeader) + messageHeader->getLength() + 2)
-	{
-		return false;
-	}
+	const unsigned int frameSize = sizeof(*header) + payloadLength + sizeof(unsigned short);
+	if (buffer.getNumBytes() < frameSize)
+		return FrameResult::Incomplete;
 
-	// a complete message was received
-
-	if (!Checksum::validate(receiveBuffer.getBuffer(), receiveBuffer.getNumBytes()))
+	bool completed = false;
+	if (!Checksum::validate(buffer.getBuffer(), frameSize))
 	{
 		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::CHECKSUM_ERROR);
-
-		return true;
+		if (pending != nullptr)
+		{
+			pending->setResponseCode(ResponseCode::BAD_CRC);
+			completed = true;
+		}
 	}
+	else if (pending != nullptr)
+		completed = processResponse(header, pending);
+	else
+		processRequest(header);
 
-	// we have a complete message with a valid crc
-	processRequest(messageHeader);
-
-	return true;
+	buffer.consume(frameSize);
+	return completed ? FrameResult::CompletedRequest : FrameResult::Processed;
 }
 
 //======================================================================================
 
-bool CEA2045Device::waitForResponse(Message *message)
+bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 {
-	unsigned int messageTimeout = 3000;
-	MSTimer messageTimer(messageTimeout);
-	ReceiveBuffer receiveBuffer(maxFrameBytes);
-
-	cea2045MessageHeader *messageHeader = (cea2045MessageHeader *)receiveBuffer.getBuffer();
-
+	const unsigned int timeout = 3000;
+	MSTimer timer(timeout);
 	while (true)
 	{
-		unsigned long int elapsed = messageTimer.getElapsedMS();
+		const auto result = processReceiveBuffer(buffer, message);
+		if (result == FrameResult::CompletedRequest)
+			return true;
+		if (result == FrameResult::Processed)
+			continue;
 
-		if (messageTimer.isExpired() || m_linkLayer->recv(receiveBuffer, messageTimeout - elapsed) == 0)
-		{
-			if (receiveBuffer.getNumBytes() > 0)
-			{
-				m_processMessage->processIncompleteMessage(m_linkLayer, receiveBuffer.getBuffer(),
-						receiveBuffer.getNumBytes());
-			}
-
-			message->setResponseCode(ResponseCode::TIMEOUT);
-
-			return false;
-		}
-
-		while (receiveBuffer.getNumBytes() >= sizeof(cea2045MessageHeader))
-		{
-			if (messageHeader->getLength() > MAX_PAYLOAD_BYTES)
-			{
-				m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
-				message->setResponseCode(ResponseCode::INVALID_RESPONSE);
-				return false;
-			}
-			const unsigned int frameSize = sizeof(cea2045MessageHeader) + messageHeader->getLength() + 2;
-			if (receiveBuffer.getNumBytes() < frameSize)
-				break;
-			if (!Checksum::validate(receiveBuffer.getBuffer(), frameSize))
-			{
-				m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::CHECKSUM_ERROR);
-				message->setResponseCode(ResponseCode::BAD_CRC);
-				return false;
-			}
-			if (processResponse(messageHeader, message))
-				return true;
-			receiveBuffer.consume(frameSize);
-		}
-
-	}
-
-}
-
-//======================================================================================
-
-bool CEA2045Device::waitForAck(Message *message)
-{
-	unsigned int ackTimeout = 200;
-	MSTimer ackTimer(ackTimeout);
-	ReceiveBuffer receiveBuffer(sizeof(cea2045Link));
-
-	while (true)
-	{
-		unsigned long int elapsed = ackTimer.getElapsedMS();
-
-		if (ackTimer.isExpired())
-		{
-			message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);
-			return false;
-		}
-
-		if (m_linkLayer->recv(receiveBuffer, ackTimeout - elapsed) == 0)
-		{
-			message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);
-			return false;
-		}
-
-		if (receiveBuffer.getNumBytes() > 2)
-		{
-			message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);
-			return false;
-		}
-
-		if (receiveBuffer.getNumBytes() == 2)
-		{
+		const auto elapsed = timer.getElapsedMS();
+		if (elapsed >= timeout || m_linkLayer->recv(buffer, timeout - elapsed) == 0)
 			break;
+	}
+
+	if (buffer.getNumBytes() > 0)
+	{
+		m_processMessage->processIncompleteMessage(m_linkLayer, buffer.getBuffer(),
+			buffer.getNumBytes());
+		buffer.reset();
+	}
+	message->setResponseCode(ResponseCode::TIMEOUT);
+	return false;
+}
+
+//======================================================================================
+
+bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer)
+{
+	const unsigned int timeout = 200;
+	MSTimer timer(timeout);
+	while (true)
+	{
+		auto *header = reinterpret_cast<cea2045MessageHeader *>(
+			const_cast<unsigned char *>(buffer.getBuffer()));
+		if (buffer.getNumBytes() >= sizeof(cea2045Link) && header->isLinkLayerAckNak())
+		{
+			m_processMessage->processLinkLayerAckNak(m_linkLayer, header, message->getMessageCode());
+			const bool rejected = header->isLinkLayerNak();
+			const auto reason = ConvertEnums::convertLinkLayerNak(header->msgType2);
+			buffer.consume(sizeof(cea2045Link));
+			if (rejected)
+				message->setResponseCodeNak(reason);
+			return !rejected;
 		}
 
+		const auto result = processReceiveBuffer(buffer);
+		const auto elapsed = timer.getElapsedMS();
+		if (m_discardUntilIdle || elapsed >= timeout)
+			break;
+		if (result == FrameResult::Incomplete && m_linkLayer->recv(buffer, timeout - elapsed) == 0)
+			break;
 	}
-
-	cea2045MessageHeader *messageHeader = (cea2045MessageHeader *)receiveBuffer.getBuffer();
-
-	if (!messageHeader->isLinkLayerAckNak())
-	{
-		message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);
-		return false;
-	}
-
-	m_processMessage->processLinkLayerAckNak(m_linkLayer, messageHeader, message->getMessageCode());
-
-	if (messageHeader->isLinkLayerNak())
-	{
-		message->setResponseCodeNak(ConvertEnums::convertLinkLayerNak(messageHeader->msgType2));
-		return false;
-	}
-
-	return true;
+	message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);
+	return false;
 }
 
 //======================================================================================
 
 void CEA2045Device::processNextRequest()
 {
-	auto request = m_requestHandler.getNextRequest();
+	ReceiveBuffer buffer(maxFrameBytes);
+	processNextRequest(buffer);
+	while (processReceiveBuffer(buffer) == FrameResult::Processed)
+	{
+	}
+}
 
+void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
+{
+	auto request = m_requestHandler.getNextRequest();
 	if (request == nullptr)
 		return;
 
@@ -436,15 +405,10 @@ void CEA2045Device::processNextRequest()
 		}
 	}
 
-	// send the request
-	m_linkLayer->sendRequest(request->getBuffer(),
-			request->getNumBytes());
-
-	// wait for the ack
-	if (!waitForAck(request.get()))
+	m_linkLayer->sendRequest(request->getBuffer(), request->getNumBytes());
+	if (!waitForAck(request.get(), buffer))
 		return;
 
-	// if MessageCode is message type supported, this is the final response
 	if (request->getMessageCode() == MessageCode::SUPPORT_DATALINK_MESSAGES ||
 			request->getMessageCode() == MessageCode::SUPPORT_INTERMEDIATE_MESSAGES)
 	{
@@ -452,50 +416,41 @@ void CEA2045Device::processNextRequest()
 		return;
 	}
 
-	// wait for the response
-	waitForResponse(request.get());
+	waitForResponse(request.get(), buffer);
 }
 
 //======================================================================================
 
 void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 {
-	int currentBytes = receiveBuffer.getNumBytes();
-	int bytesRead = m_linkLayer->recv(receiveBuffer, 100);
-
-	if (currentBytes == 0 && bytesRead > 0)
+	constexpr unsigned int receivePollMs = 100;
+	if (m_discardUntilIdle)
 	{
+		const auto bytesRead = m_linkLayer->recv(receiveBuffer, receivePollMs);
+		receiveBuffer.reset();
+		if (bytesRead == 0)
+			m_discardUntilIdle = false;
+		return;
+	}
+
+	const bool wasEmpty = receiveBuffer.getNumBytes() == 0;
+	const auto bytesRead = m_linkLayer->recv(receiveBuffer, receivePollMs);
+	if (wasEmpty && bytesRead == 0)
+	{
+		processNextRequest(receiveBuffer);
 		m_receiveTimer.reset();
 	}
+	else if (wasEmpty)
+		m_receiveTimer.reset();
 
-	// TODO: start a timer when the first byte is received
-	// and clear the buffer if the timer expires before a complete
-	// message is received
-	if (bytesRead > 0)
-	{
-		if (processReceiveBuffer(receiveBuffer))
-		{
-			// a complete message was received and processed; clear the buffer
-			receiveBuffer.reset();
-		}
-	}
+	while (processReceiveBuffer(receiveBuffer) == FrameResult::Processed)
+		m_receiveTimer.reset();
 
-	// a complete message wasn't received within the time frame
-	// clear the buffer
 	if (receiveBuffer.getNumBytes() > 0 && m_receiveTimer.getElapsedMS() >= m_receiveTimeoutMS)
 	{
-		m_processMessage->processIncompleteMessage(m_linkLayer, receiveBuffer.getBuffer(), receiveBuffer.getNumBytes());
+		m_processMessage->processIncompleteMessage(m_linkLayer, receiveBuffer.getBuffer(),
+			receiveBuffer.getNumBytes());
 		receiveBuffer.reset();
-	}
-
-	// no active requests and we're not processing a request from the other side
-	// send the next queued request
-	if (currentBytes == 0 && bytesRead == 0)
-	{
-		processNextRequest();
-
-		//m_requestHandler.sendNextRequest(m_linkLayer);
-		m_requestTimer.reset();
 	}
 }
 
@@ -523,6 +478,7 @@ bool CEA2045Device::start()
 	m_shutdown = false;
 
 	m_peerMaxPayloadBytes = 0;
+	m_discardUntilIdle = false;
 	m_recvThread = new thread(&CEA2045Device::recv, this);
 
 	return true;

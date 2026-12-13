@@ -138,16 +138,19 @@ private:
 	bool m_shutdown;
 	bool m_isRunning;
 	unsigned int m_peerMaxPayloadBytes = 0;
+	bool m_discardUntilIdle = false;
 
 	MSTimer m_receiveTimer;
-	MSTimer m_requestTimer;
+
+	enum class FrameResult { Incomplete, Processed, CompletedRequest };
 
 	void processRequest(cea2045MessageHeader *messageHeader);
 	bool processResponse(cea2045MessageHeader *messageHeader, Message *response);
-	bool processReceiveBuffer(ReceiveBuffer &receiveBuffer);
+	FrameResult processReceiveBuffer(ReceiveBuffer &buffer, Message *pending = nullptr);
+	void processNextRequest(ReceiveBuffer &buffer);
 
-	bool waitForResponse(Message *message);
-	bool waitForAck(Message *message);
+	bool waitForResponse(Message *message, ReceiveBuffer &buffer);
+	bool waitForAck(Message *message, ReceiveBuffer &buffer);
 
 	void recv();
 
