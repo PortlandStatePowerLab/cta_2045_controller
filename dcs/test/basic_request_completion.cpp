@@ -23,7 +23,8 @@ using Bytes = std::vector<unsigned char>;
 
 static Bytes makeFrame(unsigned char type1, unsigned char type2, const Bytes& payload)
 {
-    Bytes frame{type1, type2, 0, static_cast<unsigned char>(payload.size())};
+    Bytes frame{type1, type2, static_cast<unsigned char>(payload.size() >> 8),
+        static_cast<unsigned char>(payload.size())};
     frame.insert(frame.end(), payload.begin(), payload.end());
     const auto checksum = Checksum::calculate(frame.data(), frame.size());
     const auto* checksumBytes = reinterpret_cast<const unsigned char*>(&checksum);
@@ -88,7 +89,7 @@ static std::vector<Bytes> receive(const Bytes& incoming, bool shortResponseWrite
     UCMImpl ucm;
     ProcessMessageUCM processor(&ucm);
     CEA2045DeviceUCM device(&link, &processor);
-    ReceiveBuffer buffer(4096);
+    ReceiveBuffer buffer(MAX_PAYLOAD_BYTES + sizeof(cea2045MessageHeader) + sizeof(unsigned short));
     device.recvOne(buffer);
     return port.sent;
 }
@@ -133,6 +134,36 @@ static void checkOutboundReplies()
         "Opcode2 invalid,") != std::string::npos);
 }
 
+static void checkPayloadLimits()
+{
+    const std::vector<Bytes> unsupportedType{{0x15, 0x06}};
+    const std::vector<Bytes> invalidLength{{0x15, 0x02}};
+    assert(receive(makeFrame(0x09, 0x05, Bytes(MAX_PAYLOAD_BYTES))) == unsupportedType);
+    assert(receive({0x09, 0x05, 0x10, 0x01}) == invalidLength);
+
+    LinkLayerMock link;
+    ProcessMessageMock processor;
+    CEA2045DeviceUCM device(&link, &processor);
+    auto query = [&](unsigned char code) {
+        auto reply = makeFrame(0x08, 0x03, {MAXPAYLOAD_RESP, code});
+        link.bufferResponse(reply.data(), reply.size(), false);
+        auto result = device.queryMaxPayload();
+        device.processNextRequest();
+        return result.get().responesCode;
+    };
+    assert(query(static_cast<unsigned char>(MaxPayloadLengthCode::LENGTH2)) == ResponseCode::OK);
+    assert(query(0xff) == ResponseCode::INVALID_RESPONSE);
+    auto oversized = device.intermediateGetTemperatureOffset(SHED);
+    device.processNextRequest();
+    assert(oversized.get().responesCode == ResponseCode::PAYLOAD_TOO_LARGE);
+
+    auto ack = makeFrame(0x08, 0x01, {APP_ACK, SHED});
+    link.bufferResponse(ack.data(), ack.size(), false);
+    auto fits = device.basicShed(0);
+    device.processNextRequest();
+    assert(fits.get().responesCode == ResponseCode::OK);
+}
+
 int main()
 {
     assert(exchange(false, {{APP_ACK, SHED}}).responesCode == ResponseCode::OK);
@@ -147,4 +178,5 @@ int main()
     assert(exchange(true, {{APP_ACK, OPER_STATE_REQ}}).responesCode == ResponseCode::TIMEOUT);
     assert(exchange(true, {{APP_ACK, OPER_STATE_REQ}, {OPER_STATE_RESP, 4}}).responesCode == ResponseCode::OK);
     checkOutboundReplies();
+    checkPayloadLimits();
 }

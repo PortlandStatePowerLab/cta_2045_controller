@@ -107,6 +107,9 @@ using namespace std;
 
 namespace cea2045 {
 
+static constexpr unsigned int maxFrameBytes =
+	MAX_PAYLOAD_BYTES + sizeof(cea2045MessageHeader) + sizeof(unsigned short);
+
 //======================================================================================
 
 CEA2045Device::CEA2045Device(ILinkLayerComm *linkLayer, IProcessMessage *processMessage, unsigned int receiveTimeoutMS) :
@@ -156,6 +159,19 @@ void CEA2045Device::processRequest(cea2045MessageHeader *messageHeader)
 	}
 	else if (messageHeader->isDataLinkMessage())
 	{
+		if (messageHeader->getLength() != 2)
+		{
+			m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
+			return;
+		}
+		const auto *link = reinterpret_cast<const cea2045DataLink *>(messageHeader);
+		if (link->opCode1 == MAXPAYLOAD_RESP)
+		{
+			const auto code = ConvertEnums::convertMaxPayloadLength(link->opCode2);
+			const unsigned int bytes = ConvertEnums::maxPayloadBytes(code);
+			if (bytes != 0)
+				m_peerMaxPayloadBytes = bytes;
+		}
 		m_processMessage->processDataLinkMessage(m_linkLayer, messageHeader);
 	}
 	else if (messageHeader->isIntermediateMessage())
@@ -175,6 +191,19 @@ void CEA2045Device::processRequest(cea2045MessageHeader *messageHeader)
 
 bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message *response)
 {
+	if (response->getMessageCode() == MessageCode::MAX_PAYLOAD_REQUEST)
+	{
+		processRequest(messageHeader);
+		if (!messageHeader->isDataLinkMessage() || messageHeader->getLength() != 2)
+			return false;
+		const auto *link = reinterpret_cast<const cea2045DataLink *>(messageHeader);
+		if (link->opCode1 != MAXPAYLOAD_RESP)
+			return false;
+		const auto code = ConvertEnums::convertMaxPayloadLength(link->opCode2);
+		response->setResponseCode(code == MaxPayloadLengthCode::INVALID
+			? ResponseCode::INVALID_RESPONSE : ResponseCode::OK);
+		return true;
+	}
 	auto *requestHeader = reinterpret_cast<cea2045MessageHeader *>(response->getBuffer());
 	const bool expectsBasic = response->getNumBytes() >= static_cast<int>(sizeof(cea2045Basic))
 		&& requestHeader->isBasicMessage();
@@ -203,8 +232,8 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	}
 	else if (messageHeader->isDataLinkMessage())
 	{
-		m_processMessage->processDataLinkMessage(m_linkLayer, messageHeader);
-		response->setResponseCode(ResponseCode::OK);
+		processRequest(messageHeader);
+		return false;
 	}
 	else if (messageHeader->isIntermediateMessage())
 	{
@@ -245,12 +274,18 @@ bool CEA2045Device::processReceiveBuffer(ReceiveBuffer &receiveBuffer)
 		return true;
 	}
 
-	if (receiveBuffer.getNumBytes() <= sizeof(cea2045MessageHeader))
+	if (receiveBuffer.getNumBytes() < sizeof(cea2045MessageHeader))
 		return false;
+
+	if (messageHeader->getLength() > MAX_PAYLOAD_BYTES)
+	{
+		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
+		return true;
+	}
 
 	// check for a complete message received
 	// length does not include the message header or the 2 byte crc
-	if (messageHeader->getLength() != receiveBuffer.getNumBytes() - (sizeof(cea2045MessageHeader) + 2))
+	if (receiveBuffer.getNumBytes() != sizeof(cea2045MessageHeader) + messageHeader->getLength() + 2)
 	{
 		return false;
 	}
@@ -276,7 +311,7 @@ bool CEA2045Device::waitForResponse(Message *message)
 {
 	unsigned int messageTimeout = 3000;
 	MSTimer messageTimer(messageTimeout);
-	ReceiveBuffer receiveBuffer(4096);
+	ReceiveBuffer receiveBuffer(maxFrameBytes);
 
 	cea2045MessageHeader *messageHeader = (cea2045MessageHeader *)receiveBuffer.getBuffer();
 
@@ -299,6 +334,12 @@ bool CEA2045Device::waitForResponse(Message *message)
 
 		while (receiveBuffer.getNumBytes() >= sizeof(cea2045MessageHeader))
 		{
+			if (messageHeader->getLength() > MAX_PAYLOAD_BYTES)
+			{
+				m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
+				message->setResponseCode(ResponseCode::INVALID_RESPONSE);
+				return false;
+			}
 			const unsigned int frameSize = sizeof(cea2045MessageHeader) + messageHeader->getLength() + 2;
 			if (receiveBuffer.getNumBytes() < frameSize)
 				break;
@@ -323,7 +364,7 @@ bool CEA2045Device::waitForAck(Message *message)
 {
 	unsigned int ackTimeout = 200;
 	MSTimer ackTimer(ackTimeout);
-	ReceiveBuffer receiveBuffer(4096);
+	ReceiveBuffer receiveBuffer(sizeof(cea2045Link));
 
 	while (true)
 	{
@@ -381,6 +422,17 @@ void CEA2045Device::processNextRequest()
 
 	if (request == nullptr)
 		return;
+
+	if (request->getNumBytes() >= static_cast<int>(sizeof(cea2045MessageHeader)))
+	{
+		auto *header = reinterpret_cast<cea2045MessageHeader *>(request->getBuffer());
+		if (header->getLength() > MAX_PAYLOAD_BYTES ||
+			(m_peerMaxPayloadBytes != 0 && header->getLength() > m_peerMaxPayloadBytes))
+		{
+			request->setResponseCode(ResponseCode::PAYLOAD_TOO_LARGE);
+			return;
+		}
+	}
 
 	// send the request
 	m_linkLayer->sendRequest(request->getBuffer(),
@@ -449,7 +501,7 @@ void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 
 void CEA2045Device::recv()
 {
-	ReceiveBuffer receiveBuffer(4096);
+	ReceiveBuffer receiveBuffer(maxFrameBytes);
 
 	while (!shuttingDown())
 	{
@@ -468,6 +520,7 @@ bool CEA2045Device::start()
 
 	m_shutdown = false;
 
+	m_peerMaxPayloadBytes = 0;
 	m_recvThread = new thread(&CEA2045Device::recv, this);
 
 	return true;

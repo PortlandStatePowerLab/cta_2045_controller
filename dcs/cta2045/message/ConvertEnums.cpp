@@ -176,6 +176,15 @@ MaxPayloadLengthCode ConvertEnums::convertMaxPayloadLength(unsigned char maxPayl
 
 //======================================================================================
 
+unsigned int ConvertEnums::maxPayloadBytes(MaxPayloadLengthCode code)
+{
+	static constexpr unsigned int lengths[] = {
+		2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1280, 1500, 2048, MAX_PAYLOAD_BYTES
+	};
+	const auto index = static_cast<unsigned int>(code);
+	return index < sizeof(lengths) / sizeof(lengths[0]) ? lengths[index] : 0;
+}
+
 IntermediateTypeCode ConvertEnums::convertIntermediateType(unsigned short intermediateType)
 {
 	intermediateType = be16toh(intermediateType);

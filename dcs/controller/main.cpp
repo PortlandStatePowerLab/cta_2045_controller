@@ -113,6 +113,7 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::NO_ACK_RECEIVED: return "no_ack_received";
 	case ResponseCode::NAK: return "nak";
 	case ResponseCode::APPLICATION_NAK: return "application_nak";
+	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload_too_large";
 	}
 	return "unknown";
 }
@@ -222,6 +223,12 @@ int main(int argc, char* argv[])
 	logCtaEvent(
 		"communication_started", "internal", "cta2045", "started",
 		"", "", "", "controller");
+
+	logCtaEvent("query_sent", "outbound", "query_max_payload", "pending",
+		"", "", "", "startup", "24", "0");
+	const ResponseCodes maxPayloadResult = device->queryMaxPayload().get();
+	logCtaEvent("query_completed", "outbound", "query_max_payload",
+		responseCodeName(maxPayloadResult.responesCode), "", "", "", "startup", "24", "0");
 
 	logCtaEvent(
 		"query_sent", "outbound", "device_information", "pending",

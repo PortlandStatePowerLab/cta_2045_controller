@@ -368,7 +368,6 @@ const char* operationalStateName(unsigned char code)
 
 UCMImpl::UCMImpl()
 {
-	m_sgdMaxPayload = cea2045::MaxPayloadLengthCode::LENGTH2;
 	ensureLogDirectoryExists();
 }
 
@@ -396,16 +395,22 @@ cea2045::MaxPayloadLengthCode UCMImpl::getMaxPayload()
 {
 	LOG(INFO) << "max payload request received";
 
-	return cea2045::MaxPayloadLengthCode::LENGTH4096;
+	return cea2045::MAX_PAYLOAD_CODE;
 }
 
 //======================================================================================
 
 void UCMImpl::processMaxPayloadResponse(cea2045::MaxPayloadLengthCode maxPayload)
 {
-	LOG(INFO) << "max payload response received";
-
-	m_sgdMaxPayload = maxPayload;
+	const auto bytes = cea2045::ConvertEnums::maxPayloadBytes(maxPayload);
+	if (bytes == 0)
+		LOG(WARNING) << "SGD returned an invalid maximum payload code";
+	else
+		LOG(INFO) << "SGD maximum payload: " << bytes << " bytes";
+	logCtaEvent("data_link_response", "inbound", "query_max_payload",
+		bytes == 0 ? "invalid_response" : "ok",
+		bytes == 0 ? "" : std::to_string(bytes), "", "", "data_link", "25",
+		bytes == 0 ? "" : std::to_string(static_cast<int>(maxPayload)));
 }
 
 //======================================================================================

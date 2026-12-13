@@ -137,6 +137,7 @@ private:
 
 	bool m_shutdown;
 	bool m_isRunning;
+	unsigned int m_peerMaxPayloadBytes = 0;
 
 	MSTimer m_receiveTimer;
 	MSTimer m_requestTimer;

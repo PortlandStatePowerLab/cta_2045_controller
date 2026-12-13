@@ -120,7 +120,8 @@ enum class ResponseCode
 	INVALID_RESPONSE,
 	NO_ACK_RECEIVED,
 	NAK,
-	APPLICATION_NAK
+	APPLICATION_NAK,
+	PAYLOAD_TOO_LARGE
 };
 
 struct ResponseCodes

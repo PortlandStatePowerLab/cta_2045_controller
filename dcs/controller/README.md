@@ -77,6 +77,13 @@ with the reason in `nak_code` and `nak_reason` and the rejected Opcode1
 in `details`. A failed or short write is logged as
 `application_nak_send_failed`.
 
+The controller advertises a maximum payload of 4,096 bytes and reserves
+4,102 bytes for the full receive frame. At startup it queries the SGD's
+maximum payload. If the SGD supplies a valid limit, any queued request
+above it completes with `payload_too_large` before transmission. If the
+query fails, startup continues with the peer limit unknown. The query and
+reply are recorded in `cta_events.csv`.
+
 Temperature setpoints are supported by the bundled library as intermediate
 GET/SET messages (Opcode1 `0x03`, Opcode2 `0x03`). In the interactive menu,
 `j` requests setpoints and `w` sends a SET. The SET prompt

@@ -25,7 +25,6 @@ using namespace std;
 class UCMImpl : public cea2045::IUCM
 {
 private:
-	cea2045::MaxPayloadLengthCode m_sgdMaxPayload;
 	mutex m_commodityLogMutex;
     mutex m_startupInfoMutex;
     string m_publicDeviceInfo;

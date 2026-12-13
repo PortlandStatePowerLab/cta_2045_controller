@@ -56,6 +56,7 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::NO_ACK_RECEIVED: return "no ACK received";
 	case ResponseCode::NAK: return "NAK";
 	case ResponseCode::APPLICATION_NAK: return "Application NAK";
+	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload too large";
 	}
 	return "unknown";
 }

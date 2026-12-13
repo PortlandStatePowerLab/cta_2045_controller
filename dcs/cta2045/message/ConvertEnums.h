@@ -198,6 +198,9 @@ enum class MaxPayloadLengthCode
 
 };
 
+constexpr unsigned int MAX_PAYLOAD_BYTES = 4096;
+constexpr MaxPayloadLengthCode MAX_PAYLOAD_CODE = MaxPayloadLengthCode::LENGTH4096;
+
 enum class MessageTypeCode
 {
 	NONE,
@@ -382,6 +385,7 @@ public:
 	static DataLinkTypeCode convertDataLinkType(unsigned char dataLinkType);
 
 	static MaxPayloadLengthCode convertMaxPayloadLength(unsigned char maxPayloadLength);
+	static unsigned int maxPayloadBytes(MaxPayloadLengthCode code);
 
 	static IntermediateTypeCode convertIntermediateType(unsigned short intermediateType);
 };
