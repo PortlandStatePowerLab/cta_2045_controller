@@ -112,6 +112,7 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::INVALID_RESPONSE: return "invalid_response";
 	case ResponseCode::NO_ACK_RECEIVED: return "no_ack_received";
 	case ResponseCode::NAK: return "nak";
+	case ResponseCode::APPLICATION_NAK: return "application_nak";
 	}
 	return "unknown";
 }
@@ -149,7 +150,9 @@ static void reportOutsideCommunication(
 	{
 		const ResponseCodes result = device.basicOutsideCommConnectionStatus(status).get();
 		logCtaEvent("command_completed", "outbound", "outside_communication",
-			responseCodeName(result.responesCode), opcode2, "", "", source, "14", opcode2);
+			responseCodeName(result.responesCode), opcode2, "", "", source, "14", opcode2,
+			result.responesCode == ResponseCode::APPLICATION_NAK
+				? to_string(result.applicationNakReason) : "");
 	}
 	catch (const exception& error)
 	{
@@ -631,7 +634,9 @@ bool perform_command(char cmd, unsigned int argument, unsigned int value, unsign
 			"command_completed", "outbound", commandName,
 			completionResult, argumentText,
 			"", eventId, "schedule", opcode1, opcode2,
-			"", "", "", "", intermediateCode, intermediateName);
+			result.responesCode == ResponseCode::APPLICATION_NAK
+				? to_string(result.applicationNakReason) : "",
+			"", "", "", intermediateCode, intermediateName);
 
 		const bool shouldScheduleReadback = tolower(cmd) == 'a'
 				&& result.responesCode == ResponseCode::OK
@@ -940,7 +945,9 @@ void commodity_service_loop(
 	        logCtaEvent(
 	            "query_completed", "outbound", "query_operational_state",
 	            responseCodeName(stateResult.responesCode),
-	            "", "", "", "periodic", "18", "0");
+	            "", "", "", "periodic", "18", "0",
+	            stateResult.responesCode == ResponseCode::APPLICATION_NAK
+	                ? to_string(stateResult.applicationNakReason) : "");
 	    }
 	    catch (const exception& error)
 	    {

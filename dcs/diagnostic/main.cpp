@@ -55,6 +55,7 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::INVALID_RESPONSE: return "invalid response";
 	case ResponseCode::NO_ACK_RECEIVED: return "no ACK received";
 	case ResponseCode::NAK: return "NAK";
+	case ResponseCode::APPLICATION_NAK: return "Application NAK";
 	}
 	return "unknown";
 }

@@ -131,6 +131,8 @@ public:
 	virtual void processGetSetpointsResponse(cea2045GetSetpointsResponse2 *message);
 	virtual void processStartCyclingResponse(cea2045IntermediateResponse *message);
 	virtual void processTerminateCyclingResponse(cea2045IntermediateResponse *message);
+	void processSetAdvancedLoadUpResponse(cea2045IntermediateResponse *) override {}
+	void processGetAdvancedLoadUpResponse(cea2045GetAdvancedLoadUpResponse *, unsigned short) override {}
 	virtual void processGetPresentTemperatureResponse(cea2045GetPresentTemperatureResponse *message);
 	virtual void processGetUTCTimeResponse(cea2045GetUTCTimeResponse *message);
 	virtual void processAckReceived(MessageCode messageCode);

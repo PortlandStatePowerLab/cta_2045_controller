@@ -142,7 +142,7 @@ private:
 	MSTimer m_requestTimer;
 
 	void processRequest(cea2045MessageHeader *messageHeader);
-	void processResponse(cea2045MessageHeader *messageHeader, Message *response);
+	bool processResponse(cea2045MessageHeader *messageHeader, Message *response);
 	bool processReceiveBuffer(ReceiveBuffer &receiveBuffer);
 
 	bool waitForResponse(Message *message);

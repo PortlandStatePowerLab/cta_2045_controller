@@ -123,6 +123,7 @@ public:
 	int read(ICommunicationPort *port, unsigned int waitMS);
 
 	void reset();
+	void consume(unsigned int count);
 
 	const unsigned char *getBuffer();
 	unsigned int getNumBytes();

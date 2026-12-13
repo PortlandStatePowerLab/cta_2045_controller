@@ -428,6 +428,7 @@ SCENARIO("ProcessMessageUCM")
 
 		message.msgType1 = 0x08;
 		message.msgType2 = 0x01;
+		message.setLength();
 		message.opCode1 = 0x03;
 		message.opCode2 = 0x02;
 
@@ -449,6 +450,7 @@ SCENARIO("ProcessMessageUCM")
 
 		message.msgType1 = 0x08;
 		message.msgType2 = 0x01;
+		message.setLength();
 		message.opCode1 = 0x04;
 		message.opCode2 = 0x02;
 

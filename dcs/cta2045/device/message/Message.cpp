@@ -122,7 +122,8 @@ Message::~Message()
 void Message::setResponseCode(
 		ResponseCode responseCode,
 		bool hasIntermediateResponseCode,
-		unsigned char intermediateResponseCode)
+		unsigned char intermediateResponseCode,
+		unsigned char applicationNakReason)
 {
 	ResponseCodes responesCodes;
 
@@ -130,6 +131,7 @@ void Message::setResponseCode(
 	responesCodes.nak = LinkLayerNakCode::NONE;
 	responesCodes.hasIntermediateResponseCode = hasIntermediateResponseCode;
 	responesCodes.intermediateResponseCode = intermediateResponseCode;
+	responesCodes.applicationNakReason = applicationNakReason;
 
 	m_promise.set_value(responesCodes);
 }
@@ -144,6 +146,7 @@ void Message::setResponseCodeNak(LinkLayerNakCode nak)
 	responesCodes.nak = nak;
 	responesCodes.hasIntermediateResponseCode = false;
 	responesCodes.intermediateResponseCode = 0;
+	responesCodes.applicationNakReason = 0;
 
 	m_promise.set_value(responesCodes);
 }

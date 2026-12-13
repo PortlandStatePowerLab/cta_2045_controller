@@ -173,14 +173,33 @@ void CEA2045Device::processRequest(cea2045MessageHeader *messageHeader)
 
 //======================================================================================
 
-void CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message *response)
+bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message *response)
 {
+	auto *requestHeader = reinterpret_cast<cea2045MessageHeader *>(response->getBuffer());
+	const bool expectsBasic = response->getNumBytes() >= static_cast<int>(sizeof(cea2045Basic))
+		&& requestHeader->isBasicMessage();
 	if (messageHeader->isBasicMessage())
 	{
-		cea2045Basic *basic = (cea2045Basic *)messageHeader;
+		processRequest(messageHeader);
+		if (!expectsBasic || messageHeader->getLength() != 2)
+			return false;
 
-		m_processMessage->processBasicMessage(m_linkLayer, basic);
-		response->setResponseCode(ResponseCode::OK);
+		const auto *basic = reinterpret_cast<const cea2045Basic *>(messageHeader);
+		const auto *request = reinterpret_cast<const cea2045Basic *>(requestHeader);
+		// A Basic NAK carries a reason byte, so it applies to the active Basic exchange.
+		if (basic->opCode1 == APP_NAK)
+			response->setResponseCode(ResponseCode::APPLICATION_NAK, false, 0, basic->opCode2);
+		else if (request->opCode1 == OPER_STATE_REQ
+			? basic->opCode1 == OPER_STATE_RESP
+			: basic->opCode1 == APP_ACK && basic->opCode2 == request->opCode1)
+			response->setResponseCode(ResponseCode::OK);
+		else
+			return false;
+	}
+	else if (expectsBasic || messageHeader->getLength() == 0)
+	{
+		processRequest(messageHeader);
+		return false;
 	}
 	else if (messageHeader->isDataLinkMessage())
 	{
@@ -193,7 +212,7 @@ void CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		if (messageHeader->getLength() < 3)
 		{
 			response->setResponseCode(ResponseCode::INVALID_RESPONSE);
-			return;
+			return true;
 		}
 		cea2045IntermediateResponse *intermediateResponse =
 				(cea2045IntermediateResponse *)messageHeader;
@@ -205,6 +224,7 @@ void CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		m_processMessage->processInvalidMessage(m_linkLayer, messageHeader);
 		response->setResponseCode(ResponseCode::INVALID_RESPONSE);
 	}
+	return true;
 }
 
 //======================================================================================
@@ -277,26 +297,20 @@ bool CEA2045Device::waitForResponse(Message *message)
 			return false;
 		}
 
-		if (receiveBuffer.getNumBytes() >= sizeof(cea2045MessageHeader))
+		while (receiveBuffer.getNumBytes() >= sizeof(cea2045MessageHeader))
 		{
-			if (messageHeader->getLength() ==
-					receiveBuffer.getNumBytes() - (sizeof(cea2045MessageHeader) + 2))
+			const unsigned int frameSize = sizeof(cea2045MessageHeader) + messageHeader->getLength() + 2;
+			if (receiveBuffer.getNumBytes() < frameSize)
+				break;
+			if (!Checksum::validate(receiveBuffer.getBuffer(), frameSize))
 			{
-
-				if (!Checksum::validate(receiveBuffer.getBuffer(), receiveBuffer.getNumBytes()))
-				{
-					m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::CHECKSUM_ERROR);
-					message->setResponseCode(ResponseCode::BAD_CRC);
-
-					return false;
-				}
-				else
-				{
-					processResponse(messageHeader, message);
-					return true;
-				}
-
+				m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::CHECKSUM_ERROR);
+				message->setResponseCode(ResponseCode::BAD_CRC);
+				return false;
 			}
+			if (processResponse(messageHeader, message))
+				return true;
+			receiveBuffer.consume(frameSize);
 		}
 
 	}

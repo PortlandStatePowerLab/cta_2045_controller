@@ -155,53 +155,68 @@ void ProcessMessageUCM::processMessageTypeSupported(ILinkLayerCommSend *linkLaye
 
 //======================================================================================
 
+static void sendBasicResponse(ILinkLayerCommSend *linkLayer, unsigned char opcode, unsigned char argument)
+{
+	cea2045Basic response{};
+	response.msgType1 = BASIC_MSG_TYP1;
+	response.msgType2 = BASIC_MSG_TYP2;
+	response.setLength();
+	response.opCode1 = opcode;
+	response.opCode2 = argument;
+	response.setChecksum();
+	linkLayer->sendResponse(reinterpret_cast<const unsigned char*>(&response), sizeof(response));
+}
+
 void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic)
 {
-	switch (basic->opCode1)
+	constexpr unsigned char unsupportedOpcode = 0x01;
+	constexpr unsigned char invalidOpcode2 = 0x02;
+	constexpr unsigned char invalidApplicationLength = 0x04;
+	const unsigned short length = basic->getLength();
+	if (length == 0)
 	{
-		case APP_ACK:
-			m_ucm->processAppAckReceived(basic);
+		linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
+		return;
+	}
 
-			linkLayer->sendLinkLayerAck();
+	const unsigned char opcode = basic->opCode1;
+	if (length != 2 && (opcode == APP_ACK || opcode == APP_NAK || opcode == OPER_STATE_RESP))
+	{
+		// A malformed application reply is not a command to reject.
+		linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
+		return;
+	}
 
+	linkLayer->sendLinkLayerAck();
+	if (length != 2)
+	{
+		sendBasicResponse(linkLayer, APP_NAK, invalidApplicationLength);
+		return;
+	}
+
+	switch (opcode)
+	{
+	case APP_ACK:
+		m_ucm->processAppAckReceived(basic);
+		break;
+	case APP_NAK:
+		m_ucm->processAppNakReceived(basic);
+		break;
+	case OPER_STATE_RESP:
+		m_ucm->processOperationalStateReceived(basic);
+		break;
+	case CUST_OVERRIDE:
+		if (basic->opCode2 > 1)
+		{
+			sendBasicResponse(linkLayer, APP_NAK, invalidOpcode2);
 			break;
-
-		case APP_NAK:
-			m_ucm->processAppNakReceived(basic);
-
-			linkLayer->sendLinkLayerAck();
-
-			break;
-
-		case OPER_STATE_RESP:
-			m_ucm->processOperationalStateReceived(basic);
-
-			linkLayer->sendLinkLayerAck();
-
-			break;
-
-		case CUST_OVERRIDE:
-			m_ucm->processAppCustomerOverride(basic);
-
-			linkLayer->sendLinkLayerAck();
-
-			cea2045Basic response;
-
-			response.msgType1 = BASIC_MSG_TYP1;
-			response.msgType2 = BASIC_MSG_TYP2;
-			response.length = htobe16(2);
-			response.opCode1 = APP_ACK;
-			response.opCode2 = CUST_OVERRIDE;
-
-			response.checksum = Checksum::calculate((unsigned char *)&response, sizeof(response) - 2);
-
-			linkLayer->sendResponse((unsigned char*)&response, sizeof(response));
-
-			break;
-
-		default:
-			linkLayer->sendLinkLayerNak(LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE);
-			break;
+		}
+		m_ucm->processAppCustomerOverride(basic);
+		sendBasicResponse(linkLayer, APP_ACK, CUST_OVERRIDE);
+		break;
+	default:
+		sendBasicResponse(linkLayer, APP_NAK, unsupportedOpcode);
+		break;
 	}
 }
 

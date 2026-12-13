@@ -64,6 +64,15 @@ Both modes accept `--schedule`. Use manual mode when the schedule already
 contains generated `o` rows. In auto mode, keep `o` rows out of the schedule
 for a run that should use only the controller heartbeat.
 
+Basic request completion uses a matching Application ACK or, for an
+operational-state query, its state reply. A Basic Application NAK completes
+the active Basic exchange with `application_nak` and its raw reason byte.
+Scheduled command results include that byte in `nak_code`.
+On receive, a complete, checksum-valid Basic command gets a Link ACK
+before the application handles it. Unsupported Basic opcodes, invalid
+Customer Override values, and incorrect Basic command payload lengths
+receive Application NAK reason `0x01`, `0x02`, or `0x04`, respectively.
+
 Temperature setpoints are supported by the bundled library as intermediate
 GET/SET messages (Opcode1 `0x03`, Opcode2 `0x03`). In the interactive menu,
 `j` requests setpoints and `w` sends a SET. The SET prompt

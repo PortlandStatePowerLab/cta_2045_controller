@@ -1,4 +1,4 @@
-"""Build the controller and run temperature regressions without serial hardware.
+"""Build the controller and run regressions without serial hardware.
 
 Run on Linux from any directory: python3 test/run_temperature_regressions.py
 Only the regression executables are run; the controller is compiled, not started.
@@ -22,10 +22,19 @@ def main():
         controllers = [str(path) for path in sorted((root / "controller").glob("*.cpp"))
                        if path.name != "main.cpp"]
         link = [str(library), "-Wl,-rpath," + str(build)]
-        for name in ("main", "device_information_privacy", "present_temperature_parser"):
+        for name in ("main", "device_information_privacy", "present_temperature_parser",
+                     "basic_request_completion"):
             source = root / ("controller" if name == "main" else "test") / (name + ".cpp")
             executable = build / name
-            subprocess.run(common + [str(source)] + controllers + link
+            support_sources = controllers
+            if name == "basic_request_completion":
+                support_sources = [str(root / "test" / path) for path in (
+                    "unit/linklayer/LinkLayerMock.cpp",
+                    "unit/linklayer/ProcessMessageMock.cpp",
+                    "unit/processmessage/UCM.cpp",
+                    "mocks/cea2045CommunicationPort/CommunicationPortSGDMock.cpp",
+                )]
+            subprocess.run(common + [str(source)] + support_sources + link
                            + ["-o", str(executable)], check=True)
             if name != "main":
                 work = build / (name + "_logs")

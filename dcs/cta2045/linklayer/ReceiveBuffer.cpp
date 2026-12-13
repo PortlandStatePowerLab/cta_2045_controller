@@ -102,6 +102,7 @@
  */
 
 #include "ReceiveBuffer.h"
+#include <cstring>
 
 namespace cea2045 {
 
@@ -143,6 +144,13 @@ int ReceiveBuffer::read(ICommunicationPort *port, unsigned int waitMS)
 void ReceiveBuffer::reset()
 {
 	m_numBytes = 0;
+}
+
+void ReceiveBuffer::consume(unsigned int count)
+{
+	m_numBytes -= count;
+	if (m_numBytes > 0)
+		std::memmove(m_buffer, m_buffer + count, m_numBytes);
 }
 
 //======================================================================================

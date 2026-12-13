@@ -119,7 +119,8 @@ enum class ResponseCode
 	BAD_CRC,
 	INVALID_RESPONSE,
 	NO_ACK_RECEIVED,
-	NAK
+	NAK,
+	APPLICATION_NAK
 };
 
 struct ResponseCodes
@@ -128,6 +129,7 @@ struct ResponseCodes
 	LinkLayerNakCode nak;
 	bool hasIntermediateResponseCode;
 	unsigned char intermediateResponseCode;
+	unsigned char applicationNakReason;
 };
 
 class Message
@@ -146,7 +148,8 @@ public:
 	void setResponseCode(
 			ResponseCode responseCode,
 			bool hasIntermediateResponseCode = false,
-			unsigned char intermediateResponseCode = 0);
+			unsigned char intermediateResponseCode = 0,
+			unsigned char applicationNakReason = 0);
 	void setResponseCodeNak(LinkLayerNakCode nak);
 
 	std::future<ResponseCodes> getFuture();
