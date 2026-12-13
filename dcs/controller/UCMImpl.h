@@ -70,6 +70,7 @@ public:
 
 	virtual void processAppAckReceived(cea2045::cea2045Basic *message);
 	virtual void processAppNakReceived(cea2045::cea2045Basic *message);
+	void processAppNakSent(unsigned char rejectedOpcode, unsigned char reason, bool sent) override;
 	virtual void processOperationalStateReceived(cea2045::cea2045Basic *message);
 	virtual void processAppCustomerOverride(cea2045::cea2045Basic *message);
 	virtual void processIncompleteMessage(const unsigned char *buffer, unsigned int numBytes);

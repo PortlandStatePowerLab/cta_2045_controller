@@ -72,6 +72,10 @@ On receive, a complete, checksum-valid Basic command gets a Link ACK
 before the application handles it. Unsupported Basic opcodes, invalid
 Customer Override values, and incorrect Basic command payload lengths
 receive Application NAK reason `0x01`, `0x02`, or `0x04`, respectively.
+The event CSV records these outbound responses as `application_nak_sent`,
+with the reason in `nak_code` and `nak_reason` and the rejected Opcode1
+in `details`. A failed or short write is logged as
+`application_nak_send_failed`.
 
 Temperature setpoints are supported by the bundled library as intermediate
 GET/SET messages (Opcode1 `0x03`, Opcode2 `0x03`). In the interactive menu,

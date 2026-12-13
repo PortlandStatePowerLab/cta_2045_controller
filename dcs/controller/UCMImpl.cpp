@@ -907,6 +907,29 @@ void UCMImpl::processAppNakReceived(cea2045::cea2045Basic* message)
 
 //======================================================================================
 
+void UCMImpl::processAppNakSent(unsigned char rejectedOpcode, unsigned char reason, bool sent)
+{
+	const char* reasonName = appNakReasonName(reason);
+	LOG(WARNING) << (sent ? "application NAK sent" : "application NAK send failed")
+			 << " for Opcode1 0x" << std::hex << static_cast<int>(rejectedOpcode)
+			 << ". Reason: " << reasonName
+			 << " (0x" << static_cast<int>(reason) << ')' << std::dec;
+	const string reasonCode = std::to_string(reason);
+	logCtaEvent(
+		sent ? "application_nak_sent" : "application_nak_send_failed",
+		"outbound",
+		basicOpcodeName(rejectedOpcode),
+		sent ? "nak" : "send_error",
+		"",
+		"rejected_opcode1=" + std::to_string(rejectedOpcode),
+		"",
+		"application_layer",
+		std::to_string(APP_NAK),
+		reasonCode,
+		reasonCode,
+		reasonName);
+}
+
 void UCMImpl::processAppCustomerOverride(cea2045::cea2045Basic* message)
 {
 	LOG(INFO) << "app cust override received: " << (int)message->opCode2;

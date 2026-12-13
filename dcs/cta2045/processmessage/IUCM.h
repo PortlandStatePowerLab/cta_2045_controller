@@ -152,6 +152,7 @@ public:
 
 	virtual void processAppAckReceived(cea2045Basic *message) = 0;
 	virtual void processAppNakReceived(cea2045Basic *message) = 0;
+	virtual void processAppNakSent(unsigned char, unsigned char, bool) {}
 	virtual void processOperationalStateReceived(cea2045Basic *message) = 0;
 	virtual void processAppCustomerOverride(cea2045Basic *message) = 0;
 

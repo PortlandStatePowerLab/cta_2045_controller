@@ -1,6 +1,9 @@
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -8,10 +11,13 @@
 #include <cta2045/linklayer/LinkLayerCommImpl.h>
 #include <cta2045/processmessage/ProcessMessageUCM.h>
 #include <cta2045/util/Checksum.h>
+#include <easylogging++.h>
 
+#include "controller/UCMImpl.h"
 #include "unit/linklayer/LinkLayerMock.h"
 #include "unit/linklayer/ProcessMessageMock.h"
-#include "unit/processmessage/UCM.h"
+
+INITIALIZE_EASYLOGGINGPP
 
 using Bytes = std::vector<unsigned char>;
 
@@ -48,11 +54,14 @@ static ResponseCodes exchange(
 class RecordingPort : public ICommunicationPort
 {
 public:
-    explicit RecordingPort(const Bytes& frame) : incoming(frame) {}
+    RecordingPort(const Bytes& frame, bool shortResponseWrite)
+        : incoming(frame), shortResponseWrite(shortResponseWrite) {}
     bool open() override { return true; }
     void close() override {}
     int send(const unsigned char* buffer, int length) override
     {
+        if (shortResponseWrite && length == 8)
+            --length;
         sent.emplace_back(buffer, buffer + length);
         return length;
     }
@@ -69,13 +78,14 @@ public:
 
     Bytes incoming;
     std::vector<Bytes> sent;
+    bool shortResponseWrite;
 };
 
-static std::vector<Bytes> receive(const Bytes& incoming)
+static std::vector<Bytes> receive(const Bytes& incoming, bool shortResponseWrite = false)
 {
-    RecordingPort port(incoming);
+    RecordingPort port(incoming, shortResponseWrite);
     LinkLayerCommImpl link(&port);
-    cea2045test::processmessage::UCM ucm;
+    UCMImpl ucm;
     ProcessMessageUCM processor(&ucm);
     CEA2045DeviceUCM device(&link, &processor);
     ReceiveBuffer buffer(4096);
@@ -85,6 +95,7 @@ static std::vector<Bytes> receive(const Bytes& incoming)
 
 static void checkOutboundReplies()
 {
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
     const Bytes linkAck{0x06, 0x00};
     const std::vector<Bytes> ackOnly{linkAck};
     const auto checkBasicReply = [&](const Bytes& payload, unsigned char opcode, unsigned char code) {
@@ -108,6 +119,18 @@ static void checkOutboundReplies()
     auto corrupt = makeFrame(0x08, 0x01, {CUST_OVERRIDE, 1});
     corrupt.back() ^= 1;
     assert(receive(corrupt) == checksumError);
+
+    receive(makeFrame(0x08, 0x01, {CUST_OVERRIDE, 2}), true);
+    std::ifstream file("basic_events.csv");
+    std::ostringstream csv;
+    csv << file.rdbuf();
+    const auto events = csv.str();
+    assert(events.find(",application_nak_sent,outbound,basic_dr,nak,,application_layer,4,1,1,"
+        "Opcode1 not supported,,,,,rejected_opcode1=255,") != std::string::npos);
+    assert(events.find(",application_nak_send_failed,outbound,customer_override,send_error,,"
+        "application_layer,4,2,2,Opcode2 invalid,,,,,rejected_opcode1=17,") != std::string::npos);
+    assert(events.find(",application_nak,inbound,basic_dr,nak,,application_layer,4,2,2,"
+        "Opcode2 invalid,") != std::string::npos);
 }
 
 int main()

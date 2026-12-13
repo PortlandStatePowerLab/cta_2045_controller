@@ -28,10 +28,9 @@ def main():
             executable = build / name
             support_sources = controllers
             if name == "basic_request_completion":
-                support_sources = [str(root / "test" / path) for path in (
+                support_sources = controllers + [str(root / "test" / path) for path in (
                     "unit/linklayer/LinkLayerMock.cpp",
                     "unit/linklayer/ProcessMessageMock.cpp",
-                    "unit/processmessage/UCM.cpp",
                     "mocks/cea2045CommunicationPort/CommunicationPortSGDMock.cpp",
                 )]
             subprocess.run(common + [str(source)] + support_sources + link

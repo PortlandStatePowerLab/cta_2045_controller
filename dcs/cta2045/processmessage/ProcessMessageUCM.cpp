@@ -155,7 +155,7 @@ void ProcessMessageUCM::processMessageTypeSupported(ILinkLayerCommSend *linkLaye
 
 //======================================================================================
 
-static void sendBasicResponse(ILinkLayerCommSend *linkLayer, unsigned char opcode, unsigned char argument)
+static bool sendBasicResponse(ILinkLayerCommSend *linkLayer, unsigned char opcode, unsigned char argument)
 {
 	cea2045Basic response{};
 	response.msgType1 = BASIC_MSG_TYP1;
@@ -164,7 +164,9 @@ static void sendBasicResponse(ILinkLayerCommSend *linkLayer, unsigned char opcod
 	response.opCode1 = opcode;
 	response.opCode2 = argument;
 	response.setChecksum();
-	linkLayer->sendResponse(reinterpret_cast<const unsigned char*>(&response), sizeof(response));
+	return linkLayer->sendResponse(
+		reinterpret_cast<const unsigned char*>(&response), sizeof(response))
+		== static_cast<int>(sizeof(response));
 }
 
 void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic)
@@ -180,6 +182,10 @@ void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea20
 	}
 
 	const unsigned char opcode = basic->opCode1;
+	const auto reject = [&](unsigned char reason) {
+		const bool sent = sendBasicResponse(linkLayer, APP_NAK, reason);
+		m_ucm->processAppNakSent(opcode, reason, sent);
+	};
 	if (length != 2 && (opcode == APP_ACK || opcode == APP_NAK || opcode == OPER_STATE_RESP))
 	{
 		// A malformed application reply is not a command to reject.
@@ -190,7 +196,7 @@ void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea20
 	linkLayer->sendLinkLayerAck();
 	if (length != 2)
 	{
-		sendBasicResponse(linkLayer, APP_NAK, invalidApplicationLength);
+		reject(invalidApplicationLength);
 		return;
 	}
 
@@ -208,14 +214,14 @@ void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea20
 	case CUST_OVERRIDE:
 		if (basic->opCode2 > 1)
 		{
-			sendBasicResponse(linkLayer, APP_NAK, invalidOpcode2);
+			reject(invalidOpcode2);
 			break;
 		}
 		m_ucm->processAppCustomerOverride(basic);
 		sendBasicResponse(linkLayer, APP_ACK, CUST_OVERRIDE);
 		break;
 	default:
-		sendBasicResponse(linkLayer, APP_NAK, unsupportedOpcode);
+		reject(unsupportedOpcode);
 		break;
 	}
 }
