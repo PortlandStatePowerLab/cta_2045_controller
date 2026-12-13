@@ -43,6 +43,27 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
 From the `dcs` directory, use `make run` for interactive operation without a
 schedule, or `make test` to create and process the standalone test schedule.
 
+The controller defaults to `--outside-comm=manual`. In this mode it sends
+Outside Communication Connection Status (`0x0E`) on interactive or scheduled
+`o` commands, and `z` still reports disconnected at shutdown.
+
+To enable the controller-owned heartbeat, build with `make controller` and run
+the following from `dcs/controller`:
+
+```sh
+../build/debug/cta2045_controller --outside-comm=auto
+```
+
+Selecting auto declares outside communication available for the session. The
+controller sends `Found` (`0x01`) when its service loop starts and refreshes it
+every four minutes. It stops the service before reporting `No` (`0x00`) on
+normal exit. Heartbeat attempts and results use the
+`outside_communication_heartbeat` source in the event log.
+
+Both modes accept `--schedule`. Use manual mode when the schedule already
+contains generated `o` rows. In auto mode, keep `o` rows out of the schedule
+for a run that should use only the controller heartbeat.
+
 Temperature setpoints are supported by the bundled library as intermediate
 GET/SET messages (Opcode1 `0x03`, Opcode2 `0x03`). In the interactive menu,
 `j` requests setpoints and `w` sends a SET. The SET prompt

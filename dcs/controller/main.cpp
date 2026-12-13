@@ -17,6 +17,7 @@
 
 #include <thread>
 #include <chrono>
+#include <atomic>
 
 //#include <QCoreApplication>
 #include <iostream>
@@ -35,7 +36,7 @@ INITIALIZE_EASYLOGGINGPP
 bool perform_command(char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
 void commodity_service_loop(
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
-	bool scheduleEnabled);
+	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop);
 const char* responseCodeName(ResponseCode code);
 
 void performAdvancedLoadUpReadback(
@@ -138,11 +139,52 @@ ResponseCodes collectTemperatureQuery(shared_ptr<ICEA2045DeviceUCM> dev, bool se
     return result;
 }
 
+static void reportOutsideCommunication(
+	ICEA2045DeviceUCM& device, OutsideCommuncatonStatusCode status, const char* source)
+{
+	const string opcode2 = to_string(static_cast<int>(status));
+	logCtaEvent("command_sent", "outbound", "outside_communication", "pending",
+		opcode2, "", "", source, "14", opcode2);
+	try
+	{
+		const ResponseCodes result = device.basicOutsideCommConnectionStatus(status).get();
+		logCtaEvent("command_completed", "outbound", "outside_communication",
+			responseCodeName(result.responesCode), opcode2, "", "", source, "14", opcode2);
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", "outside_communication", "error",
+			opcode2, error.what(), "", source, "14", opcode2);
+	}
+}
+
 int main(int argc, char* argv[])
 {
 	MSTimer timer;
 	bool shutdown = false;
-	const bool scheduleEnabled = argc > 1 && string(argv[1]) == "--schedule";
+	bool scheduleEnabled = false;
+	bool automaticOutsideComm = false;
+	const char* usage = "Usage: cta2045_controller [--schedule] [--outside-comm=manual|auto]";
+	for (int index = 1; index < argc; ++index)
+	{
+		const string option(argv[index]);
+		if (option == "--schedule")
+			scheduleEnabled = true;
+		else if (option == "--outside-comm=auto")
+			automaticOutsideComm = true;
+		else if (option == "--outside-comm=manual")
+			automaticOutsideComm = false;
+		else if (option == "--help")
+		{
+			cout << usage << '\n';
+			return 0;
+		}
+		else
+		{
+			cerr << "Unknown option: " << option << '\n' << usage << '\n';
+			return 2;
+		}
+	}
 
 	CEA2045SerialPort sp("/dev/ttyUSB0");
 	UCMImpl ucm;
@@ -169,7 +211,11 @@ int main(int argc, char* argv[])
     //device = make_shared<ICEA2045DeviceUCM>();
     //device = DeviceFactory::createUCM(&sp,&ucm);
 
-	device->start();
+	if (!device->start())
+	{
+		LOG(ERROR) << "failed to start CTA-2045 device service";
+		return 1;
+	}
 	logCtaEvent(
 		"communication_started", "internal", "cta2045", "started",
 		"", "", "", "controller");
@@ -213,8 +259,13 @@ int main(int argc, char* argv[])
 	LOG(INFO) << "starting commodity service...";
 	LOG(INFO) << "schedule processing is "
 			  << (scheduleEnabled ? "enabled" : "disabled");
-    std::thread commodity(commodity_service_loop, device, scheduleEnabled);
-    commodity.detach();
+	LOG(INFO) << "outside communication mode is "
+		<< (automaticOutsideComm ? "auto (4-minute refresh)" : "manual");
+	std::atomic<bool> stopService(false);
+	std::thread commodity([&] {
+		commodity_service_loop(device, scheduleEnabled, automaticOutsideComm, stopService);
+	});
+	bool reportedDisconnected = false;
     sleep(5);
 	while (!shutdown)
 	{
@@ -368,6 +419,8 @@ int main(int argc, char* argv[])
     			break;
 			
 			case 'z':
+				stopService = true;
+				commodity.join();
 				cout << "Returning state to normal..." << endl;
 				logCtaEvent(
 					"command_sent", "outbound", "run_normal", "pending", "0",
@@ -380,17 +433,8 @@ int main(int argc, char* argv[])
 						"", "", "shutdown", "2", "0");
 				}
 				cout << "Reporting outside communication disconnected..." << endl;
-				logCtaEvent(
-					"command_sent", "outbound", "outside_communication",
-					"pending", "0", "", "", "shutdown", "14", "0");
-				{
-					ResponseCodes result = device->basicOutsideCommConnectionStatus(
-						OutsideCommuncatonStatusCode::No).get();
-					logCtaEvent(
-						"command_completed", "outbound", "outside_communication",
-						responseCodeName(result.responesCode), "0",
-						"", "", "shutdown", "14", "0");
-				}
+				reportOutsideCommunication(*device, OutsideCommuncatonStatusCode::No, "shutdown");
+				reportedDisconnected = true;
 				cout << "Loading..."<< endl;
 				sleep(2);
 
@@ -482,6 +526,11 @@ int main(int argc, char* argv[])
 		}
 	}
 
+	stopService = true;
+	if (commodity.joinable())
+		commodity.join();
+	if (automaticOutsideComm && !reportedDisconnected)
+		reportOutsideCommunication(*device, OutsideCommuncatonStatusCode::No, "shutdown");
 	device->shutDown();
 	logCtaEvent(
 		"controller_stopped", "internal", "controller", "stopped",
@@ -596,7 +645,7 @@ bool perform_command(char cmd, unsigned int argument, unsigned int value, unsign
 
 void commodity_service_loop(
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
-	bool scheduleEnabled){
+	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop){
     fstream file;
     time_t now;
     string header,line,lines;
@@ -607,8 +656,20 @@ void commodity_service_loop(
     const chrono::seconds operationalStateInterval(30);
     chrono::steady_clock::time_point nextCommodityRead = chrono::steady_clock::now();
     chrono::steady_clock::time_point nextOperationalStateRead = chrono::steady_clock::now();
-    while (1)
+    const chrono::minutes outsideCommInterval(4);
+    auto nextOutsideComm = chrono::steady_clock::now();
+    auto refreshOutsideCommunication = [&] {
+        const auto now = chrono::steady_clock::now();
+        if (!stop && automaticOutsideComm && now >= nextOutsideComm)
+        {
+            nextOutsideComm = now + outsideCommInterval;
+            reportOutsideCommunication(*dev, OutsideCommuncatonStatusCode::Found,
+                "outside_communication_heartbeat");
+        }
+    };
+    while (!stop)
     {
+	refreshOutsideCommunication();
 	if (scheduleEnabled)
 	{
 	bool scheduleChanged = false;
@@ -729,7 +790,8 @@ void commodity_service_loop(
 
 		// grab time
 		time(&now);
-		if (now >= t)
+		refreshOutsideCommunication();
+		if (!stop && now >= t)
 		{
 		    // passed & should act on it
 		    scheduleChanged = true;
@@ -798,7 +860,7 @@ void commodity_service_loop(
 	// ------------------------------ end of scheduler ----------------------
 	// Commodity polling uses a 60-second clock while operational-state polling
 	// uses a 30-second clock.
-	if (chrono::steady_clock::now() >= nextCommodityRead)
+	if (!stop && chrono::steady_clock::now() >= nextCommodityRead)
 	{
 	    // dev->intermediateGetDeviceInformation().get();
 	    logCtaEvent(
@@ -832,7 +894,7 @@ void commodity_service_loop(
 	            "query_exception", "outbound", "get_commodity", "error",
 	            "", error.what(), "", "periodic", "6", "0");
 	    }
-        if (!setpointsNotImplemented)
+        if (!stop && !setpointsNotImplemented)
         {
             try
             {
@@ -847,7 +909,7 @@ void commodity_service_loop(
                     "", error.what(), "", "periodic", "3", "3");
             }
         }
-        if (!presentTemperatureNotImplemented)
+        if (!stop && !presentTemperatureNotImplemented)
         {
             try
             {
@@ -867,7 +929,7 @@ void commodity_service_loop(
 	        nextCommodityRead = chrono::steady_clock::now() + commodityInterval;
 	}
 
-	if (chrono::steady_clock::now() >= nextOperationalStateRead)
+	if (!stop && chrono::steady_clock::now() >= nextOperationalStateRead)
 	{
 	    logCtaEvent(
 	        "query_sent", "outbound", "query_operational_state", "pending",
