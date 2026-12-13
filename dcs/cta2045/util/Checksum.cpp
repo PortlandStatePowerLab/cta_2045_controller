@@ -102,6 +102,7 @@
  */
 
 #include "Checksum.h"
+#include <cstring>
 
 namespace cea2045 {
 
@@ -120,11 +121,13 @@ Checksum::~Checksum()
 
 bool Checksum::validate(const unsigned char *buffer, unsigned int length)
 {
+	unsigned short checksum;
+	if (buffer == nullptr || length < sizeof(checksum))
+		return false;
 
-	unsigned short checksum = *(unsigned short *)(buffer + length - 2);
-	unsigned short calculatedChecksum = calculate(buffer, length - 2);
-
-	return calculatedChecksum == checksum;
+	const unsigned int payloadLength = length - sizeof(checksum);
+	std::memcpy(&checksum, buffer + payloadLength, sizeof(checksum));
+	return calculate(buffer, payloadLength) == checksum;
 }
 
 //===========================================================================
@@ -148,7 +151,11 @@ unsigned short Checksum::calculate(const unsigned char *buffer, unsigned int len
 	value[0] = 255 - ((checksum1 + checksum2) % 255);
 	value[1] = 255 - ((checksum1 + value[0]) % 255);
 
-	return *((unsigned short *)(&value));
+	// Preserve the two wire bytes when callers serialize the returned value.
+	unsigned short checksum;
+	static_assert(sizeof(checksum) == sizeof(value), "CTA checksum must be two bytes");
+	std::memcpy(&checksum, value, sizeof(value));
+	return checksum;
 }
 
 } /* namespace cea2045 */

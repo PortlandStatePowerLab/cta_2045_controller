@@ -102,6 +102,7 @@
  */
 
 #include <cta2045/util/Checksum.h>
+#include <cstring>
 
 #include "LinkLayerMock.h"
 
@@ -158,8 +159,8 @@ void LinkLayerMock::bufferResponse(unsigned char *buffer, int length, bool calcC
 
 	if (calcCrc)
 	{
-		unsigned short *s = (unsigned short *)(buffer + length - 2);
-		*s = Checksum::calculate(buffer, length - 2);
+		const auto checksum = Checksum::calculate(buffer, length - 2);
+		std::memcpy(buffer + length - sizeof(checksum), &checksum, sizeof(checksum));
 	}
 
 	m_port.bufferResponse(buffer, length, sendAck, ack);

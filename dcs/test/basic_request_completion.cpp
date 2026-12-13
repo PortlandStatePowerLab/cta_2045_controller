@@ -224,8 +224,29 @@ static void checkIntermediatePayloads()
     assert(receiver.infoReplies == 1);
 }
 
+static void checkChecksumAlignment()
+{
+    alignas(unsigned short) unsigned char oddFrame[] = {
+        0x08, 0x02, 0x00, 0x03, 0x03, 0x02, 0x01, 0x39, 0x09
+    };
+    const auto checksum = Checksum::calculate(oddFrame, sizeof(oddFrame) - 2);
+    assert(std::memcmp(&checksum, oddFrame + sizeof(oddFrame) - 2, 2) == 0);
+    assert(Checksum::validate(oddFrame, sizeof(oddFrame)));
+    oddFrame[sizeof(oddFrame) - 1] ^= 1;
+    assert(!Checksum::validate(oddFrame, sizeof(oddFrame)));
+
+    alignas(unsigned short) const unsigned char shiftedFrame[] = {
+        0x00, 0x08, 0x01, 0x00, 0x02, 0x03, 0x0e, 0xe9, 0x4f
+    };
+    assert(Checksum::validate(shiftedFrame + 1, sizeof(shiftedFrame) - 1));
+    assert(!Checksum::validate(shiftedFrame, 0));
+    assert(!Checksum::validate(shiftedFrame, 1));
+    assert(!Checksum::validate(nullptr, 2));
+}
+
 int main()
 {
+    checkChecksumAlignment();
     assert(exchange(false, {{APP_ACK, SHED}}).responesCode == ResponseCode::OK);
     assert(exchange(false, {{APP_ACK, LOADUP}}).responesCode == ResponseCode::TIMEOUT);
     assert(exchange(false, {{CUST_OVERRIDE, 1}, {APP_ACK, SHED}}).responesCode == ResponseCode::OK);
