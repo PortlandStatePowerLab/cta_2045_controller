@@ -103,6 +103,7 @@
 
 #include "CEA2045DeviceUCM.h"
 #include "message/SetAdvancedLoadUp.h"
+#include "message/RelativePriceGroup.h"
 
 namespace cea2045 {
 
@@ -264,6 +265,12 @@ std::future<ResponseCodes> CEA2045DeviceUCM::basicNextRelativePrice(unsigned cha
 }
 
 //======================================================================================
+
+std::future<ResponseCodes> CEA2045DeviceUCM::basicRelativePriceGroup(
+	unsigned char present, unsigned char next, unsigned char remaining)
+{
+	return queueRequest(new RelativePriceGroup(present, next, remaining));
+}
 
 std::future<ResponseCodes> CEA2045DeviceUCM::basicQueryOperationalState()
 {

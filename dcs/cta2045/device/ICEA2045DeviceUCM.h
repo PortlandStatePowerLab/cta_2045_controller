@@ -165,6 +165,8 @@ public:
 	virtual std::future<ResponseCodes> basicOutsideCommConnectionStatus(OutsideCommuncatonStatusCode code) = 0;
 	virtual std::future<ResponseCodes> basicPresentRelativePrice(unsigned char relativePriceIndicator) = 0;
 	virtual std::future<ResponseCodes> basicNextRelativePrice(unsigned char relativePriceIndicator) = 0;
+	virtual std::future<ResponseCodes> basicRelativePriceGroup(
+		unsigned char present, unsigned char next, unsigned char remaining) = 0;
 	virtual std::future<ResponseCodes> basicQueryOperationalState() = 0;
 	virtual std::future<ResponseCodes> basicShed(unsigned char eventDuration) = 0;
 	virtual std::future<ResponseCodes> basicPowerLevel(unsigned char powerLevel) = 0;

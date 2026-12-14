@@ -108,6 +108,7 @@
 #include <memory>
 #include <future>
 #include <thread>
+#include <chrono>
 #include <time.h>
 #include "../util/MSTimer.h"
 #include "../util/Checksum.h"
@@ -150,7 +151,8 @@ private:
 	void processNextRequest(ReceiveBuffer &buffer);
 
 	bool waitForResponse(Message *message, ReceiveBuffer &buffer);
-	bool waitForAck(Message *message, ReceiveBuffer &buffer);
+	bool waitForAck(Message *message, ReceiveBuffer &buffer, MessageCode frameCode,
+		std::chrono::steady_clock::time_point *ackReceived = nullptr);
 
 	void recv();
 

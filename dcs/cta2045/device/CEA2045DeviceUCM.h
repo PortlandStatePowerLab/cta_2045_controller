@@ -166,6 +166,8 @@ public:
 	std::future<ResponseCodes> basicOutsideCommConnectionStatus(OutsideCommuncatonStatusCode code);
 	std::future<ResponseCodes> basicPresentRelativePrice(unsigned char relativePriceIndicator);
 	std::future<ResponseCodes> basicNextRelativePrice(unsigned char relativePriceIndicator);
+	std::future<ResponseCodes> basicRelativePriceGroup(
+		unsigned char present, unsigned char next, unsigned char remaining) override;
 	std::future<ResponseCodes> basicQueryOperationalState();
 	std::future<ResponseCodes> basicShed(unsigned char eventDuration);
 	std::future<ResponseCodes> basicPowerLevel(unsigned char powerLevel);

@@ -102,6 +102,7 @@
  */
 
 #include "CEA2045Device.h"
+#include "message/RelativePriceGroup.h"
 
 using namespace std;
 
@@ -347,7 +348,8 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 
 //======================================================================================
 
-bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer)
+bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageCode frameCode,
+	std::chrono::steady_clock::time_point *ackReceived)
 {
 	const unsigned int timeout = 200;
 	MSTimer timer(timeout);
@@ -357,7 +359,9 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer)
 			const_cast<unsigned char *>(buffer.getBuffer()));
 		if (buffer.getNumBytes() >= sizeof(cea2045Link) && header->isLinkLayerAckNak())
 		{
-			m_processMessage->processLinkLayerAckNak(m_linkLayer, header, message->getMessageCode());
+			if (ackReceived != nullptr)
+				*ackReceived = std::chrono::steady_clock::now();
+			m_processMessage->processLinkLayerAckNak(m_linkLayer, header, frameCode);
 			const bool rejected = header->isLinkLayerNak();
 			const auto reason = ConvertEnums::convertLinkLayerNak(header->msgType2);
 			buffer.consume(sizeof(cea2045Link));
@@ -405,8 +409,32 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 		}
 	}
 
+	if (auto *group = dynamic_cast<RelativePriceGroup *>(request.get()))
+	{
+		using Clock = std::chrono::steady_clock;
+		Clock::time_point ackReceived{};
+		for (auto& frame : group->frames)
+		{
+			if (ackReceived != Clock::time_point{} &&
+				Clock::now() - ackReceived > std::chrono::seconds(1))
+			{
+				request->setResponseCode(ResponseCode::INTER_MESSAGE_TIMEOUT);
+				return;
+			}
+			if (m_linkLayer->sendRequest(frame.getBuffer(), frame.getNumBytes()) != frame.getNumBytes())
+			{
+				request->setResponseCode(ResponseCode::SEND_ERROR);
+				return;
+			}
+			if (!waitForAck(request.get(), buffer, frame.getMessageCode(), &ackReceived))
+				return;
+		}
+		request->setResponseCode(ResponseCode::OK);
+		return;
+	}
+
 	m_linkLayer->sendRequest(request->getBuffer(), request->getNumBytes());
-	if (!waitForAck(request.get(), buffer))
+	if (!waitForAck(request.get(), buffer, request->getMessageCode()))
 		return;
 
 	if (request->getMessageCode() == MessageCode::SUPPORT_DATALINK_MESSAGES ||

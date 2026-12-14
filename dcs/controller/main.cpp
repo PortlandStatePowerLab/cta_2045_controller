@@ -6,6 +6,8 @@
 #include "UCMImpl.h"
 #include "CtaEventLog.h"
 #include "IntermediateResponseCode.h"
+#include "PowerLevelInput.h"
+#include "RelativePriceInput.h"
 #include "SetpointInput.h"
 
 #include <easylogging++.h>
@@ -116,6 +118,8 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::NAK: return "nak";
 	case ResponseCode::APPLICATION_NAK: return "application_nak";
 	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload_too_large";
+	case ResponseCode::INTER_MESSAGE_TIMEOUT: return "inter_message_timeout";
+	case ResponseCode::SEND_ERROR: return "send_error";
 	}
 	return "unknown";
 }
@@ -161,6 +165,71 @@ static void reportOutsideCommunication(
 	{
 		logCtaEvent("command_exception", "outbound", "outside_communication", "error",
 			opcode2, error.what(), "", source, "14", opcode2);
+	}
+}
+
+static string describePriceByte(unsigned char code, bool duration = false)
+{
+	ostringstream description;
+	description << "0x" << uppercase << hex << setw(2) << setfill('0')
+				<< static_cast<int>(code) << dec << " (";
+	if (code == 0)
+		description << "unknown";
+	else if (code == 0xff)
+		description << "above representable range";
+	else if (duration)
+		description << pricePeriodSeconds(code) << " s";
+	else
+		description << relativePriceRatio(code) << "x";
+	return description.str() + ')';
+}
+
+static void sendRelativePrice(ICEA2045DeviceUCM& device, const string& input, bool grouped)
+{
+	istringstream fields(input);
+	string current, next, seconds, extra;
+	unsigned char presentCode = 0, nextCode = 0, durationCode = 0;
+	if (!(fields >> current) || !parseRelativePrice(current, presentCode)
+		|| (grouped && (!(fields >> next >> seconds) || !parseRelativePrice(next, nextCode)
+			|| !parsePricePeriod(seconds, durationCode))) || (fields >> extra))
+	{
+		cout << "Invalid input. No command sent." << endl;
+		return;
+	}
+
+	const string command = grouped ? "relative_price_group" : "present_relative_price";
+	const string opcode1 = grouped ? "" : "7";
+	const string opcode2 = grouped ? "" : to_string(presentCode);
+	string details = "present " + describePriceByte(presentCode);
+	if (grouped)
+		details += ", next " + describePriceByte(nextCode)
+			+ ", remaining " + describePriceByte(durationCode, true);
+	cout << "Sending " << details << endl;
+	logCtaEvent("command_sent", "outbound", command, "pending",
+		input, details, "", "interactive", opcode1, opcode2);
+	try
+	{
+		const auto result = grouped
+			? device.basicRelativePriceGroup(presentCode, nextCode, durationCode).get()
+			: device.basicPresentRelativePrice(presentCode).get();
+		const string status = responseCodeName(result.responesCode);
+		string reason;
+		if (result.responesCode == ResponseCode::APPLICATION_NAK)
+			reason = to_string(result.applicationNakReason);
+		else if (result.responesCode == ResponseCode::NAK)
+			reason = to_string(static_cast<int>(result.nak));
+		logCtaEvent("command_completed", "outbound", command, status,
+			input, grouped ? details + ", completion=link_ack" : details,
+			"", "interactive", opcode1, opcode2, reason);
+		cout << "Relative Price: "
+			 << (grouped && result.responesCode == ResponseCode::OK ? "all three Link ACKs received" : status)
+			 << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", command, "error", input,
+			error.what(), "", "interactive", opcode1, opcode2);
+		cout << "Relative Price failed: " << error.what() << endl;
 	}
 }
 
@@ -287,6 +356,9 @@ int main(int argc, char* argv[])
         cout<<"g- Grid Emergency\n";
         cout<<"l- Loadup\n";
         cout<<"o- Outside Communication\n";
+		cout<<"p- Request power level\n";
+		cout<<"r- Present relative price\n";
+		cout<<"R- Present and next relative price group\n";
         cout<<"s- Shed\n";
 		cout<<"f- Get temperature offset\n";
 		cout<<"t- Get present temperature\n";
@@ -378,16 +450,66 @@ int main(int argc, char* argv[])
 				break;
 
 			case 'p':
-				device->basicPowerLevel(63).get();		// approx 50%
+			{
+				cout << "Enter absorb or produce followed by a whole percentage (0-100), "
+					 << "for example absorb 50: ";
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				PowerLevelInput power{};
+				if (!parsePowerLevelInput(input, power))
+				{
+					cout << "Invalid input. No command sent." << endl;
+					break;
+				}
+
+				ostringstream encoded;
+				encoded << "0x" << uppercase << hex << setw(2) << setfill('0')
+						<< static_cast<int>(power.opcode2);
+				const string argument = power.direction + " " + to_string(power.percent);
+				const string opcode2 = to_string(power.opcode2);
+				cout << "Sending Request for Power Level " << argument << "% (Opcode2 "
+					 << encoded.str() << ')' << endl;
+				logCtaEvent("command_sent", "outbound", "power_level", "pending",
+					argument, "", "", "interactive", "6", opcode2);
+				try
+				{
+					const auto result = device->basicPowerLevel(power.opcode2).get();
+					const string status = responseCodeName(result.responesCode);
+					const string reason = result.responesCode == ResponseCode::APPLICATION_NAK
+						? to_string(result.applicationNakReason) : "";
+					logCtaEvent("command_completed", "outbound", "power_level", status,
+						argument, "", "", "interactive", "6", opcode2, reason);
+					cout << "Request for Power Level: " << status;
+					if (!reason.empty())
+						cout << " (reason code " << reason << ')';
+					cout << endl;
+				}
+				catch (const exception& error)
+				{
+					logCtaEvent("command_exception", "outbound", "power_level", "error",
+						argument, error.what(), "", "interactive", "6", opcode2);
+					cout << "Request for Power Level failed: " << error.what() << endl;
+				}
 				break;
+			}
 			
 			case 'q':
 				shutdown = true;
 				break;
 
 			case 'r':
-				device->basicPresentRelativePrice(101).get();	// approx twice
+			case 'R':
+			{
+				const bool grouped = c == 'R';
+				cout << (grouped
+					? "Enter present ratio, next ratio, and seconds remaining (e.g. 1.0 2.0 300). "
+					: "Enter present price ratio (e.g. 1.0). ")
+					<< "Use unknown for any unknown value: ";
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				sendRelativePrice(*device, input, grouped);
 				break;
+			}
 
 			case 's':
 				cout << "Sending SHED..." << endl;

@@ -57,6 +57,8 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::NAK: return "NAK";
 	case ResponseCode::APPLICATION_NAK: return "Application NAK";
 	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload too large";
+	case ResponseCode::INTER_MESSAGE_TIMEOUT: return "inter-message timeout";
+	case ResponseCode::SEND_ERROR: return "send error";
 	}
 	return "unknown";
 }

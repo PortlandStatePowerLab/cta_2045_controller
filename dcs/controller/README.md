@@ -43,6 +43,26 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
 From the `dcs` directory, use `make run` for interactive operation without a
 schedule, or `make test` to create and process the standalone test schedule.
 
+Menu option `p` sends Basic Request for Power Level (`0x06`). Enter
+`absorb 50` or `produce 50`, using a whole percentage from 0 to 100.
+The controller rounds to the nearest 7-bit setting and sets bit 7 for
+production. It displays the encoded byte and logs the request and result in
+`cta_events.csv`. The command carries no duration. Use `e` to request
+Run Normal when the test calls for clearing the power-level request.
+
+`r` sends the present relative price (`0x07`). Enter a ratio such as
+`1.0` for the baseline price, `0` for zero price, or `unknown` for an
+unknown price. `R` sends the complete price group (`0x07`, `0x08`,
+`0x09`). Enter the present ratio, next ratio, and positive seconds
+remaining, such as `1.0 2.0 300`. Any field can be `unknown`. The menu
+shows the wire bytes and the represented values before sending.
+
+The group occupies one queue entry and advances on each Link ACK. A
+Link NAK, missing Link ACK, or missed one-second deadline stops the
+group. A successful group completion in `cta_events.csv` records
+`completion=link_ack` in the details. Application ACK/NAK messages are
+logged separately as received.
+
 The controller defaults to `--outside-comm=manual`. In this mode it sends
 Outside Communication Connection Status (`0x0E`) on interactive or scheduled
 `o` commands, and `z` still reports disconnected at shutdown.

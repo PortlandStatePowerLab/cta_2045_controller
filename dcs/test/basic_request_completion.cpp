@@ -14,6 +14,8 @@
 #include <easylogging++.h>
 
 #include "controller/UCMImpl.h"
+#include "controller/PowerLevelInput.h"
+#include "controller/RelativePriceInput.h"
 #include "unit/linklayer/LinkLayerMock.h"
 #include "unit/linklayer/ProcessMessageMock.h"
 
@@ -308,6 +310,130 @@ static void checkSerialFrameRecovery()
     assert(port.sent.size() == 2 && port.sent.back() == linkAck);
 }
 
+static void checkPowerLevelRequest()
+{
+    PowerLevelInput input{};
+    for (const auto& example : std::initializer_list<std::pair<const char*, unsigned char>>{
+        {"absorb 0", 0x00}, {"absorb 20", 0x19}, {"absorb 50", 0x40},
+        {"absorb 100", 0x7f}, {"produce 0", 0x80}, {"produce 50", 0xc0},
+        {"produce 100", 0xff}})
+    {
+        assert(parsePowerLevelInput(example.first, input));
+        assert(input.opcode2 == example.second);
+    }
+    for (const char* invalid : {"", "50", "export 20", "absorb -1", "produce 101",
+                               "absorb 50.5", "absorb 50 extra"})
+        assert(!parsePowerLevelInput(invalid, input));
+
+    RecordingPort port(Bytes{}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto exchangePowerReply = [&](const char* line, const Bytes& reply) {
+        assert(parsePowerLevelInput(line, input));
+        port.replyOnSend = {0x06, 0x00};
+        const auto frame = makeFrame(0x08, 0x01, reply);
+        port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        auto result = device.basicPowerLevel(input.opcode2);
+        device.processNextRequest();
+        return result.get();
+    };
+
+    assert(exchangePowerReply("absorb 50", {APP_ACK, POWER_LEVEL}).responesCode == ResponseCode::OK);
+    assert(port.sent.front() == makeFrame(0x08, 0x01, {POWER_LEVEL, 0x40}));
+    port.sent.clear();
+    const auto rejected = exchangePowerReply("produce 20", {APP_NAK, 1});
+    assert(port.sent.front() == makeFrame(0x08, 0x01, {POWER_LEVEL, 0x99}));
+    assert(rejected.responesCode == ResponseCode::APPLICATION_NAK);
+    assert(rejected.applicationNakReason == 1);
+}
+
+class PriceGroupPort : public RecordingPort
+{
+public:
+    explicit PriceGroupPort(bool rejectNext) : RecordingPort({}, false), rejectNext(rejectNext) {}
+    int send(const unsigned char* buffer, int length) override
+    {
+        if (length == 8)
+            incoming = rejectNext && buffer[4] == NEXT_RELATIVE_PRICE
+                ? Bytes{0x15, 0x07} : Bytes{0x06, 0x00};
+        return RecordingPort::send(buffer, length);
+    }
+
+    bool rejectNext;
+};
+
+class SlowPriceAck : public ProcessMessageMock
+{
+public:
+    void processLinkLayerAckNak(ILinkLayerCommSend*, cea2045MessageHeader*, MessageCode) override
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1050));
+    }
+};
+
+static void checkRelativePrices()
+{
+    unsigned char code;
+    assert(parseRelativePrice("unknown", code) && code == 0x00);
+    assert(parseRelativePrice("0", code) && code == 0x01);
+    assert(parseRelativePrice("0.5", code) && code == 0x29);
+    assert(parseRelativePrice("1", code) && code == 0x41);
+    assert(parseRelativePrice("1.5", code) && code == 0x54);
+    assert(parseRelativePrice("2", code) && code == 0x65);
+    assert(parseRelativePrice("3", code) && code == 0x81);
+    assert(parseRelativePrice("9.79", code) && code == 0xfe);
+    assert(parseRelativePrice("10", code) && code == 0xff);
+    assert(!parseRelativePrice("-1", code));
+    assert(!parseRelativePrice("nan", code));
+    assert(!parseRelativePrice("1x", code));
+    assert(parsePricePeriod("unknown", code) && code == 0x00);
+    assert(parsePricePeriod("1", code) && code == 0x01);
+    assert(parsePricePeriod("300", code) && code == 0x0c);
+    assert(pricePeriodSeconds(code) == 288);
+    assert(parsePricePeriod("129032", code) && code == 0xfe);
+    assert(parsePricePeriod("129033", code) && code == 0xff);
+    assert(!parsePricePeriod("0", code));
+
+    const std::vector<Bytes> expected{
+        makeFrame(0x08, 0x01, {PRESENT_RELATIVE_PRICE, 0x41}),
+        makeFrame(0x08, 0x01, {NEXT_RELATIVE_PRICE, 0x65}),
+        makeFrame(0x08, 0x01, {TIME_REMAINING_PRICE, 0x0c})
+    };
+    for (bool rejectNext : {false, true})
+    {
+        PriceGroupPort port(rejectNext);
+        LinkLayerCommImpl link(&port);
+        ProcessMessageMock processor;
+        CEA2045DeviceUCM device(&link, &processor);
+        auto result = device.basicRelativePriceGroup(0x41, 0x65, 0x0c);
+        auto queuedCommand = device.basicShed(0);
+        device.processNextRequest();
+        const auto status = result.get();
+        assert(queuedCommand.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+        if (rejectNext)
+        {
+            assert(status.responesCode == ResponseCode::NAK);
+            assert(port.sent == std::vector<Bytes>(expected.begin(), expected.begin() + 2));
+        }
+        else
+        {
+            assert(status.responesCode == ResponseCode::OK);
+            assert(port.sent == expected);
+        }
+    }
+
+    PriceGroupPort port(false);
+    LinkLayerCommImpl link(&port);
+    SlowPriceAck processor;
+    CEA2045DeviceUCM device(&link, &processor);
+    auto result = device.basicRelativePriceGroup(0x41, 0x65, 0x0c);
+    device.processNextRequest();
+    assert(result.get().responesCode == ResponseCode::INTER_MESSAGE_TIMEOUT);
+    assert(port.sent.size() == 1);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -326,4 +452,6 @@ int main()
     checkPayloadLimits();
     checkIntermediatePayloads();
     checkSerialFrameRecovery();
+    checkPowerLevelRequest();
+    checkRelativePrices();
 }

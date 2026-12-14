@@ -176,6 +176,8 @@ const char* messageCodeName(cea2045::MessageCode code)
 		return "present_relative_price";
 	case cea2045::MessageCode::BASIC_NEXT_RELATIVE_PRICE_REQUEST:
 		return "next_relative_price";
+	case cea2045::MessageCode::BASIC_TIME_REMAINING_PRICE_REQUEST:
+		return "time_remaining_in_price_period";
 	case cea2045::MessageCode::BASIC_QUERY_OPERATIONAL_STATE_REQUEST:
 		return "query_operational_state";
 	case cea2045::MessageCode::BASIC_POWER_LEVEL:
@@ -217,6 +219,10 @@ const char* basicOpcodeName(unsigned char opcode)
 	case END_SHED: return "run_normal";
 	case APP_ACK: return "application_ack";
 	case APP_NAK: return "application_nak";
+	case POWER_LEVEL: return "power_level";
+	case PRESENT_RELATIVE_PRICE: return "present_relative_price";
+	case NEXT_RELATIVE_PRICE: return "next_relative_price";
+	case TIME_REMAINING_PRICE: return "time_remaining_in_price_period";
 	case CPP: return "critical_peak";
 	case GRID_EMERGENCY: return "grid_emergency";
 	case COMM_STATUS: return "outside_communication";
@@ -242,6 +248,10 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_OUTSIDE_COMM_CONNECTION_STATUS_MESSAGE: return "14";
 	case cea2045::MessageCode::BASIC_QUERY_OPERATIONAL_STATE_REQUEST: return "18";
 	case cea2045::MessageCode::BASIC_CUSTOMER_OVERRIDE: return "17";
+	case cea2045::MessageCode::BASIC_POWER_LEVEL: return "6";
+	case cea2045::MessageCode::BASIC_PRESENT_RELATIVE_PRICE_REQUEST: return "7";
+	case cea2045::MessageCode::BASIC_NEXT_RELATIVE_PRICE_REQUEST: return "8";
+	case cea2045::MessageCode::BASIC_TIME_REMAINING_PRICE_REQUEST: return "9";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST: return "6";
 	default: return "";
 	}
