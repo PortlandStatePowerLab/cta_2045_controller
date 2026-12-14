@@ -147,6 +147,7 @@ public:
 	virtual void processGetPresentTemperatureResponse(cea2045GetPresentTemperatureResponse *message) = 0;
 	// code is -1 when no response-code byte is available.
 	virtual void processPresentTemperatureStatus(int code, unsigned short length, bool malformed) {}
+	// Populate the reply status and clock fields in host byte order.
 	virtual void processGetUTCTimeResponse(cea2045GetUTCTimeResponse *message) = 0;
 	virtual void processAckReceived(MessageCode messageCode) = 0;
 	virtual void processNakReceived(LinkLayerNakCode nak, MessageCode messageCode) = 0;

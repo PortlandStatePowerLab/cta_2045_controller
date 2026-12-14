@@ -8,6 +8,7 @@
  */
 
 #include "UCMImpl.h"
+#include "CtaUtcClock.h"
 #include "CtaEventLog.h"
 #include "CtaRawMessageLog.h"
 #include "IntermediateResponseCode.h"
@@ -710,6 +711,31 @@ void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* messag
 }
 
 //======================================================================================
+
+void UCMImpl::processGetUTCTimeResponse(cea2045::cea2045GetUTCTimeResponse *message)
+{
+	CtaUtcTime time{};
+	string details;
+	if (readSystemCtaUtcTime(time, details))
+	{
+		message->responseCode = 0x00;
+		message->utcSeconds = time.seconds;
+		message->timezoneOffsetQuarterHours = time.zoneQuarterHours;
+		message->dstOffsetQuarterHours = time.dstQuarterHours;
+		details = "utc_seconds=" + std::to_string(time.seconds)
+			+ ", zone_quarter_hours=" + std::to_string(time.zoneQuarterHours)
+			+ ", dst_quarter_hours=" + std::to_string(time.dstQuarterHours);
+		LOG(INFO) << "Get UTC Time reply prepared: " << details;
+	}
+	else
+		LOG(WARNING) << "Get UTC Time unavailable: " << details;
+
+	const auto code = message->responseCode;
+	const char* status = intermediateResponseCodeName(code);
+	logCtaEvent("utc_time_reply_prepared", "outbound", "get_utc_time", status,
+		"", details, "", "application_layer", "2", "128", "", "", "", "",
+		std::to_string(code), status);
+}
 
 void UCMImpl::processSetCapabilityBitmapResponse(cea2045::cea2045IntermediateResponse *message)
 {

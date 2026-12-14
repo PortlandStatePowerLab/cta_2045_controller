@@ -68,6 +68,15 @@ capability bit 6. The menu reports the status from the matching three-byte
 `01 83` reply. Requests, replies, and completion are recorded in
 `cta_events.csv`. A Link ACK alone does not confirm the setting changed.
 
+When the heater sends Get UTC Time (`02 00`), the controller replies with
+`02 80`, using the synchronized Linux clock and the current
+`/usr/share/zoneinfo/leap-seconds.list` from the station's `tzdata` package.
+The time zone comes from the controller process. The wire reply carries the
+standard offset and DST adjustment separately. If the clock or leap-second
+table cannot supply reliable time, the reply reports Other Error
+(`0x06`). The prepared status and clock values or error reason are logged in
+`cta_events.csv` and the controller text log.
+
 The controller defaults to `--outside-comm=manual`. In this mode it sends
 Outside Communication Connection Status (`0x0E`) on interactive or scheduled
 `o` commands, and `z` still reports disconnected at shutdown.

@@ -107,6 +107,7 @@
 
 
 #include "CEA2045MessageMacros.h"
+#include <cstdint>
 
 namespace cea2045 {
 
@@ -118,9 +119,9 @@ struct cea2045GetUTCTimeResponse
 	unsigned char opCode1;
 	unsigned char opCode2;
 	unsigned char responseCode;
-	unsigned int utcSeconds;
-	char timezoneOffsetQuarterHours;
-	char dstOffsetQuarterHours;
+	std::uint32_t utcSeconds;
+	std::int8_t timezoneOffsetQuarterHours;
+	std::uint8_t dstOffsetQuarterHours;
 
 	unsigned short checksum;
 

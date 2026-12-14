@@ -14,6 +14,7 @@
 #include <easylogging++.h>
 
 #include "controller/UCMImpl.h"
+#include "controller/CtaUtcClock.h"
 #include "controller/PowerLevelInput.h"
 #include "controller/RelativePriceInput.h"
 #include "unit/linklayer/LinkLayerMock.h"
@@ -484,6 +485,77 @@ static void checkCapabilityBitmap()
     assert(temperatureStatus.intermediateResponseCode == 1);
 }
 
+class TestUtcReply : public UCMImpl
+{
+public:
+    void processGetUTCTimeResponse(cea2045GetUTCTimeResponse* reply) override
+    {
+        if (!available)
+            return;
+        reply->responseCode = 0;
+        reply->utcSeconds = time.seconds;
+        reply->timezoneOffsetQuarterHours = time.zoneQuarterHours;
+        reply->dstOffsetQuarterHours = time.dstQuarterHours;
+    }
+
+    bool available = true;
+    CtaUtcTime time{};
+};
+
+static void checkUtcTime()
+{
+    setenv("TZ", "America/Los_Angeles", 1);
+    tzset();
+    const std::string leaps =
+        "#@ 4007750400\n"
+        "3124137600 32 # epoch offset\n"
+        "3345062400 33\n3439756800 34\n3550089600 35\n3644697600 36\n3692217600 37\n";
+    const auto encode = [&](std::time_t now, CtaUtcTime& time) {
+        std::istringstream table(leaps);
+        std::string error;
+        return encodeCtaUtcTime(now, table, time, error);
+    };
+
+    CtaUtcTime time{};
+    assert(encode(946684800, time) && time.seconds == 0);
+    assert(encode(1483228799, time) && time.seconds == 1483228799 - 946684800 + 4);
+    assert(encode(1483228800, time) && time.seconds == 1483228800 - 946684800 + 5);
+    assert(encode(1784064381, time) && time.seconds == 0x31e96602);
+    assert(time.zoneQuarterHours == -32 && time.dstQuarterHours == 4);
+    assert(encode(1797283581, time) && time.seconds == 0x32b31b82);
+    assert(time.zoneQuarterHours == -32 && time.dstQuarterHours == 0);
+    assert(!encode(946684799, time));
+    assert(!encode(1798761600, time)); // Exactly at table expiration.
+    std::istringstream missingExpiration("3124137600 32\n");
+    std::string error;
+    assert(!encodeCtaUtcTime(1797283581, missingExpiration, time, error));
+    assert(error == "invalid_or_expired_leap_second_table");
+
+    const auto request = makeFrame(0x08, 0x02, {0x02, 0x00});
+    RecordingPort port(request, false);
+    LinkLayerCommImpl link(&port);
+    TestUtcReply provider;
+    provider.time = time;
+    ProcessMessageUCM processor(&provider);
+    CEA2045DeviceUCM device(&link, &processor);
+    ReceiveBuffer buffer(64);
+    device.recvOne(buffer);
+    const Bytes linkAck{0x06, 0x00};
+    const std::vector<Bytes> success{
+        linkAck, makeFrame(0x08, 0x02, {0x02, 0x80, 0x00, 0x32, 0xb3, 0x1b, 0x82, 0xe0, 0x00})
+    };
+    assert(port.sent == success);
+
+    provider.available = false;
+    port.sent.clear();
+    port.incoming = request;
+    device.recvOne(buffer);
+    const std::vector<Bytes> unavailable{
+        linkAck, makeFrame(0x08, 0x02, {0x02, 0x80, 0x06, 0, 0, 0, 0, 0, 0})
+    };
+    assert(port.sent == unavailable);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -505,4 +577,5 @@ int main()
     checkPowerLevelRequest();
     checkRelativePrices();
     checkCapabilityBitmap();
+    checkUtcTime();
 }

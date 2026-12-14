@@ -259,21 +259,15 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 			{
 				linkLayer->sendLinkLayerAck();
 
-				cea2045GetUTCTimeResponse response;
-
-				response.utcSeconds = 0;
-				response.timezoneOffsetQuarterHours = 0;
-				response.dstOffsetQuarterHours = 0;
-
-				m_ucm->processGetUTCTimeResponse(&response);
-
+				cea2045GetUTCTimeResponse response{};
 				response.msgType1 = INTERMEDIATE_MSG_TYP1;
 				response.msgType2 = INTERMEDIATE_MSG_TYP2;
 				response.setLength();
 				response.opCode1 = GET_UTC_TIME;
 				response.opCode2 = OP_CODE2_REPLY;
-				response.responseCode = OP_CODE2_REPLY;
-
+				response.responseCode = 0x06; // Other Error until the clock provider supplies valid time.
+				m_ucm->processGetUTCTimeResponse(&response);
+				response.utcSeconds = htobe32(response.utcSeconds);
 				response.setChecksum();
 
 				linkLayer->sendResponse((unsigned char*)&response, sizeof(response));
