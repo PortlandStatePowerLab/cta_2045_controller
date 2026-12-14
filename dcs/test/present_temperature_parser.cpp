@@ -1,5 +1,6 @@
 // Standalone parser regression; no serial hardware required.
 #include "controller/UCMImpl.h"
+#include "controller/SetpointInput.h"
 #include "cta2045/processmessage/ProcessMessageUCM.h"
 #include <easylogging++.h>
 #include <cassert>
@@ -8,6 +9,7 @@
 #include <sstream>
 #include <cstdlib>
 #include "cta2045/device/message/Intermediate.h"
+#include "cta2045/device/message/SetSetpoints.h"
 #include <cstring>
 INITIALIZE_EASYLOGGINGPP
 struct Receiver : UCMImpl {
@@ -32,7 +34,39 @@ struct Link : cea2045::ILinkLayerCommSend {
     int sendLinkLayerAck() override { return ++acks; }
     int sendLinkLayerNak(cea2045::LinkLayerNakCode) override { return 0; }
 };
+static void checkSetpointInput()
+{
+    const auto verify = [](const std::string& line, unsigned char units,
+                           unsigned char firstHigh, unsigned char firstLow,
+                           unsigned char secondHigh, unsigned char secondLow) {
+        SetpointInput input{};
+        assert(parseSetpointInput(line, input));
+        cea2045::SetSetpoints request(input.deviceType, input.units, input.first, input.second);
+        const unsigned char expected[] = {
+            0x08, 0x02, 0x00, 0x09, 0x03, 0x03, 0x00, 0x03, units,
+            firstHigh, firstLow, secondHigh, secondLow
+        };
+        assert(request.getNumBytes() == sizeof(expected) + 2);
+        assert(std::memcmp(request.getBuffer(), expected, sizeof(expected)) == 0);
+        assert(cea2045::Checksum::validate(request.getBuffer(), request.getNumBytes()));
+    };
+    verify("3 0 120 125", 0, 0x00, 0x78, 0x00, 0x7d);
+    verify("3 0 both 120", 0, 0x00, 0x78, 0x00, 0x78);
+    verify("3 0 120 unchanged", 0, 0x00, 0x78, 0x80, 0x00);
+    verify("3 1 unchanged -5", 1, 0x80, 0x00, 0xff, 0xfb);
+    verify("3 1 -32767 32767", 1, 0x80, 0x01, 0x7f, 0xff);
+
+    for (const char* line : {"3 0 -32768 120", "3 0 32768 120", "3 2 120 120",
+                             "65536 0 120 120", "3 0 both", "3 0 120 120 extra",
+                             "3 0 120.0 120"})
+    {
+        SetpointInput input{};
+        assert(!parseSetpointInput(line, input));
+    }
+}
+
 int main() {
+    checkSetpointInput();
     cea2045::cea2045GetPresentTemperatureResponse temperature = {};
     const int rawValues[] = {12500, -500, -32768, 32767, 0};
     for (int raw : rawValues) {

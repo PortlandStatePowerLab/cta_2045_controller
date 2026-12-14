@@ -99,18 +99,21 @@ burst can be lost because the stream has no start-of-frame marker.
 
 Temperature setpoints are supported by the bundled library as intermediate
 GET/SET messages (Opcode1 `0x03`, Opcode2 `0x03`). In the interactive menu,
-`j` requests setpoints and `w` sends a SET. The SET prompt
-requires four decimal integers: device type, units (`0` = Fahrenheit, `1` =
-Celsius), and two unsigned 16-bit protocol setpoint values. Device type `2`
-means electric water heater; `3` means heat pump water heater. Values are
-passed through as raw protocol values; temperature scaling and special values
-must be checked against the applicable device/protocol documentation before
-use. Both setpoints are required by the current library SET API.
+`j` requests setpoints and `w` sends a SET. Enter the decimal device type
+(`2` for electric water heater or `3` for heat pump water heater), then units
+(`0` for Fahrenheit or `1` for Celsius), then the two setpoint fields.
+
+- `3 0 120 125` sends independent values for the top and bottom elements.
+- `3 0 120 unchanged` sends `0x8000` for the bottom element.
+- `3 0 both 120` sends the same value for both elements.
+
+Numeric setpoints are signed protocol integers from `-32767` through
+`32767`. The controller displays the two encoded words before sending and
+applies no scaling or unit conversion.
 
 GET responses with either one or two setpoints and SET response codes are
-reported through the controller logger and `cta_events.csv`. A successful
-transport result alone does not establish that the device accepted the SET;
-check the intermediate response code. Use `j` to request a readback. These
+reported through the controller logger and `cta_events.csv`. The SET menu
+prints the device's intermediate status when present. Use `j` to request a readback. These
 commands are interactive only; the schedule format is unchanged.
 
 `t` requests present temperature. Successful replies are decoded only

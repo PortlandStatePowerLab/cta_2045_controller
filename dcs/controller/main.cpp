@@ -6,6 +6,7 @@
 #include "UCMImpl.h"
 #include "CtaEventLog.h"
 #include "IntermediateResponseCode.h"
+#include "SetpointInput.h"
 
 #include <easylogging++.h>
 
@@ -23,6 +24,7 @@
 #include <iostream>
 #include <cctype>
 #include <sstream>
+#include <iomanip>
 #include <unistd.h>
 #include <stdlib.h>
 #include <time.h>
@@ -504,25 +506,25 @@ int main(int argc, char* argv[])
 			case 'w':
 				{
 					cout << "Enter decimal device type (2=electric WH, 3=heat pump WH), "
-						 << "units (0=F, 1=C), setpoint1 and setpoint2 "
-						 << "as unsigned 16-bit protocol values: ";
+						 << "units (0=F, 1=C), and two signed protocol values "
+						 << "(-32767 to 32767 or unchanged). Use both <value> for equal setpoints.\n"
+						 << "Examples: 3 0 120 unchanged, or 3 0 both 120\n> ";
 					string input;
 					if (!getline(cin, input)) { shutdown = true; break; }
-					istringstream fields(input);
-					long deviceType, units, first, second;
-					string extra;
-					if (!(fields >> deviceType >> units >> first >> second)
-							|| (fields >> extra) || deviceType < 0 || deviceType > 65535
-							|| units < 0 || units > 1 || first < 0 || first > 65535
-							|| second < 0 || second > 65535)
+					SetpointInput setpoints{};
+					if (!parseSetpointInput(input, setpoints))
 					{
 						cout << "Invalid input. No command sent." << endl;
 						break;
 					}
-					cout << "Temperature setpoint SET: "
-						 << responseCodeName(device->intermediateSetSetpoints(
-							 deviceType, static_cast<TemperatureUnits>(units), first, second)
-							 .get().responesCode) << endl;
+					ostringstream words;
+					words << uppercase << hex << setfill('0')
+						  << "0x" << setw(4) << setpoints.first
+						  << " 0x" << setw(4) << setpoints.second;
+					cout << "Sending setpoint words " << words.str() << endl;
+					const auto result = device->intermediateSetSetpoints(
+						setpoints.deviceType, setpoints.units, setpoints.first, setpoints.second).get();
+					cout << "Temperature setpoint SET: " << queryCompletion(result) << endl;
 				}
 				break;
 
