@@ -556,6 +556,47 @@ static void checkUtcTime()
     assert(port.sent == unavailable);
 }
 
+static void checkSetUtcTime()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto setTime = [&](std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {0x06, 0x00};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(0x08, 0x02, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        auto result = device.intermediateSetUtcTime(0x31e96602, -32, 4);
+        device.processNextRequest();
+        return result.get();
+    };
+
+    // A full GET reply arriving before the SET reply cannot complete the request.
+    const auto accepted = setTime({
+        {0x02, 0x80, 0, 0x32, 0xb3, 0x1b, 0x82, 0xe0, 0},
+        {0x02, 0x80, 0}
+    });
+    const auto expected = makeFrame(0x08, 0x02, {0x02, 0, 0x31, 0xe9, 0x66, 0x02, 0xe0, 4});
+    assert(port.sent.front() == expected);
+    assert(port.sent.size() == 3);
+    assert(accepted.responesCode == ResponseCode::OK && accepted.hasIntermediateResponseCode);
+    assert(accepted.intermediateResponseCode == 0);
+
+    const auto rejected = setTime({{0x02, 0x80, 0x02}});
+    assert(rejected.responesCode == ResponseCode::OK && rejected.hasIntermediateResponseCode);
+    assert(rejected.intermediateResponseCode == 2);
+
+    const auto malformed = setTime({{0x02, 0x80, 0, 0}});
+    assert(malformed.responesCode == ResponseCode::INVALID_RESPONSE);
+    const auto noReply = setTime({});
+    assert(noReply.responesCode == ResponseCode::TIMEOUT);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -578,4 +619,5 @@ int main()
     checkRelativePrices();
     checkCapabilityBitmap();
     checkUtcTime();
+    checkSetUtcTime();
 }

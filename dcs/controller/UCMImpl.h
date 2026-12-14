@@ -65,6 +65,7 @@ public:
 	virtual void processGetPresentTemperatureResponse(cea2045::cea2045GetPresentTemperatureResponse *message);
 	virtual void processPresentTemperatureStatus(int code, unsigned short length, bool malformed);
 	void processGetUTCTimeResponse(cea2045::cea2045GetUTCTimeResponse *message) override;
+	void processSetUTCTimeResponse(cea2045::cea2045IntermediateResponse *message) override;
 	virtual void processAckReceived(cea2045::MessageCode messageCode);
 	virtual void processNakReceived(cea2045::LinkLayerNakCode nak, cea2045::MessageCode messageCode);
 

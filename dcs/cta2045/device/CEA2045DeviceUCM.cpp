@@ -104,6 +104,7 @@
 #include "CEA2045DeviceUCM.h"
 #include "message/SetAdvancedLoadUp.h"
 #include "message/RelativePriceGroup.h"
+#include "message/SetUtcTime.h"
 
 namespace cea2045 {
 
@@ -130,6 +131,12 @@ std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetDeviceInformation()
 }
 
 //======================================================================================
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetUtcTime(
+	std::uint32_t seconds, std::int8_t zone, std::uint8_t dst)
+{
+	return queueRequest(new SetUtcTime(seconds, zone, dst));
+}
 
 std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetCommodity()
 {

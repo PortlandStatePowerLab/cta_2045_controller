@@ -161,6 +161,8 @@ const char* messageCodeName(cea2045::MessageCode code)
 		return "get_advanced_load_up";
 	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST:
 		return "set_capability_bit";
+	case cea2045::MessageCode::SET_UTC_TIME_REQUEST:
+		return "set_utc_time";
 	case cea2045::MessageCode::BASIC_CRITICAL_PEAK_EVENT_REQUEST:
 		return "critical_peak";
 	case cea2045::MessageCode::BASIC_END_SHED_REQUEST:
@@ -254,6 +256,7 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_NEXT_RELATIVE_PRICE_REQUEST: return "8";
 	case cea2045::MessageCode::BASIC_TIME_REMAINING_PRICE_REQUEST: return "9";
 	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST: return "1";
+	case cea2045::MessageCode::SET_UTC_TIME_REQUEST: return "2";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST: return "6";
 	default: return "";
 	}
@@ -735,6 +738,16 @@ void UCMImpl::processGetUTCTimeResponse(cea2045::cea2045GetUTCTimeResponse *mess
 	logCtaEvent("utc_time_reply_prepared", "outbound", "get_utc_time", status,
 		"", details, "", "application_layer", "2", "128", "", "", "", "",
 		std::to_string(code), status);
+}
+
+void UCMImpl::processSetUTCTimeResponse(cea2045::cea2045IntermediateResponse *message)
+{
+	const auto code = message->responseCode;
+	const char* status = intermediateResponseCodeName(code);
+	LOG(INFO) << "Set UTC Time reply: " << status << " (" << static_cast<int>(code) << ')';
+	logCtaEvent("intermediate_response", "inbound", "set_utc_time",
+		code == 0 ? "success" : "error", "", "", "", "device_response", "2", "128",
+		"", "", "", "", std::to_string(code), status);
 }
 
 void UCMImpl::processSetCapabilityBitmapResponse(cea2045::cea2045IntermediateResponse *message)

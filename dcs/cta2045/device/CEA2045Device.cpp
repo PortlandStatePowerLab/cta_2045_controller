@@ -206,12 +206,17 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		return true;
 	}
 	const auto *payload = reinterpret_cast<const unsigned char *>(messageHeader) + sizeof(*messageHeader);
-	const bool capabilityReply = messageHeader->isIntermediateMessage()
+	const unsigned int intermediateOpcode = messageHeader->isIntermediateMessage()
 		&& messageHeader->getLength() >= 2
-		&& ((static_cast<unsigned int>(payload[0]) << 8) | payload[1])
-			== static_cast<unsigned int>(IntermediateTypeCode::SET_CAPABILITY_BITMAP_RESPONSE);
+		? (static_cast<unsigned int>(payload[0]) << 8) | payload[1] : 0;
+	const bool capabilityReply = intermediateOpcode
+		== static_cast<unsigned int>(IntermediateTypeCode::SET_CAPABILITY_BITMAP_RESPONSE);
 	const bool expectsCapabilityReply = response->getMessageCode() == MessageCode::SET_CAPABILITY_BIT_REQUEST;
-	if (capabilityReply != expectsCapabilityReply)
+	const bool utcReply = intermediateOpcode == static_cast<unsigned int>(IntermediateTypeCode::UTC_TIME_RESPONSE);
+	const bool utcGetReply = utcReply && messageHeader->getLength() == 9;
+	const bool expectsUtcSetReply = response->getMessageCode() == MessageCode::SET_UTC_TIME_REQUEST;
+	if (capabilityReply != expectsCapabilityReply || utcGetReply
+		|| utcReply != expectsUtcSetReply)
 	{
 		processRequest(messageHeader);
 		return false;

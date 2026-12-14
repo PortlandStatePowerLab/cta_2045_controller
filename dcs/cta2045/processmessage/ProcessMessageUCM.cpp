@@ -276,6 +276,15 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 			return acknowledgeMalformedReply();
 		}
 
+		case IntermediateTypeCode::UTC_TIME_RESPONSE:
+		{
+			if (length == 3)
+				m_ucm->processSetUTCTimeResponse(
+					reinterpret_cast<cea2045IntermediateResponse *>(message));
+			linkLayer->sendLinkLayerAck();
+			return length == 3 || length == 9;
+		}
+
 		case IntermediateTypeCode::INFO_RESPONSE:
 		{
 			if (length < 3)

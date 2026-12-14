@@ -5,6 +5,7 @@
 
 #include "UCMImpl.h"
 #include "CtaEventLog.h"
+#include "CtaUtcClock.h"
 #include "IntermediateResponseCode.h"
 #include "PowerLevelInput.h"
 #include "RelativePriceInput.h"
@@ -40,7 +41,8 @@ INITIALIZE_EASYLOGGINGPP
 bool perform_command(char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
 void commodity_service_loop(
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
-	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop);
+	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
+	std::chrono::steady_clock::time_point nextUtcSync);
 const char* responseCodeName(ResponseCode code);
 
 void performAdvancedLoadUpReadback(
@@ -166,6 +168,47 @@ static void reportOutsideCommunication(
 		logCtaEvent("command_exception", "outbound", "outside_communication", "error",
 			opcode2, error.what(), "", source, "14", opcode2);
 	}
+}
+
+static chrono::steady_clock::time_point syncUtcTime(ICEA2045DeviceUCM& device, const char* source)
+{
+	const auto attemptTime = chrono::steady_clock::now();
+	const auto retry = attemptTime + chrono::minutes(1);
+	CtaUtcTime time{};
+	string details;
+	if (!readSystemCtaUtcTime(time, details))
+	{
+		LOG(WARNING) << "Set UTC Time skipped: " << details;
+		logCtaEvent("command_skipped", "outbound", "set_utc_time", "clock_unavailable",
+			"", details, "", source, "2", "0");
+		return retry;
+	}
+
+	details = "utc_seconds=" + to_string(time.seconds)
+		+ ", zone_quarter_hours=" + to_string(time.zoneQuarterHours)
+		+ ", dst_quarter_hours=" + to_string(time.dstQuarterHours);
+	logCtaEvent("command_sent", "outbound", "set_utc_time", "pending",
+		"", details, "", source, "2", "0");
+	try
+	{
+		const auto result = device.intermediateSetUtcTime(
+			time.seconds, time.zoneQuarterHours, time.dstQuarterHours).get();
+		const string status = queryCompletion(result);
+		const bool hasStatus = result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode;
+		logCtaEvent("command_completed", "outbound", "set_utc_time", status,
+			"", details, "", source, "2", "0", "", "", "", "",
+			hasStatus ? to_string(result.intermediateResponseCode) : "", hasStatus ? status : "");
+		if (hasStatus && result.intermediateResponseCode == 0)
+			return attemptTime + chrono::hours(23);
+		if (hasStatus && result.intermediateResponseCode == 0x01)
+			return chrono::steady_clock::time_point::max();
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", "set_utc_time", "error",
+			"", error.what(), "", source, "2", "0");
+	}
+	return retry;
 }
 
 static void setAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
@@ -326,6 +369,7 @@ int main(int argc, char* argv[])
 	const ResponseCodes maxPayloadResult = device->queryMaxPayload().get();
 	logCtaEvent("query_completed", "outbound", "query_max_payload",
 		responseCodeName(maxPayloadResult.responesCode), "", "", "", "startup", "24", "0");
+	const auto nextUtcSync = syncUtcTime(*device, "startup");
 
 	logCtaEvent(
 		"query_sent", "outbound", "device_information", "pending",
@@ -370,7 +414,7 @@ int main(int argc, char* argv[])
 		<< (automaticOutsideComm ? "auto (4-minute refresh)" : "manual");
 	std::atomic<bool> stopService(false);
 	std::thread commodity([&] {
-		commodity_service_loop(device, scheduleEnabled, automaticOutsideComm, stopService);
+		commodity_service_loop(device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
 	});
 	bool reportedDisconnected = false;
     sleep(5);
@@ -802,7 +846,8 @@ bool perform_command(char cmd, unsigned int argument, unsigned int value, unsign
 
 void commodity_service_loop(
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
-	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop){
+	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
+	chrono::steady_clock::time_point nextUtcSync){
     fstream file;
     time_t now;
     string header,line,lines;
@@ -1015,6 +1060,9 @@ void commodity_service_loop(
 	}
 	}
 	// ------------------------------ end of scheduler ----------------------
+	if (!stop && chrono::steady_clock::now() >= nextUtcSync)
+		nextUtcSync = syncUtcTime(*dev, "periodic");
+
 	// Commodity polling uses a 60-second clock while operational-state polling
 	// uses a 30-second clock.
 	if (!stop && chrono::steady_clock::now() >= nextCommodityRead)

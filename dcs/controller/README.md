@@ -77,6 +77,14 @@ table cannot supply reliable time, the reply reports Other Error
 (`0x06`). The prepared status and clock values or error reason are logged in
 `cta_events.csv` and the controller text log.
 
+The controller also requests Set UTC Time at startup after the maximum
+payload query, then every 23 hours after a successful application reply.
+The 23-hour interval leaves time to retry before the Level 2 24-hour
+interval. It retries unsuccessful attempts after one minute. A device reply
+of `command_not_implemented` stops refresh attempts for that session.
+An unavailable clock skips transmission and logs the reason. Only a
+three-byte `02 80 00` reply counts as a successful SET.
+
 The controller defaults to `--outside-comm=manual`. In this mode it sends
 Outside Communication Connection Status (`0x0E`) on interactive or scheduled
 `o` commands, and `z` still reports disconnected at shutdown.
