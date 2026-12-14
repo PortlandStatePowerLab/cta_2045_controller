@@ -257,6 +257,8 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_TIME_REMAINING_PRICE_REQUEST: return "9";
 	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST: return "1";
 	case cea2045::MessageCode::SET_UTC_TIME_REQUEST: return "2";
+	case cea2045::MessageCode::START_CYCLING_REQUEST:
+	case cea2045::MessageCode::TERMINATE_CYCLING_REQUEST: return "4";
 	case cea2045::MessageCode::SET_TEMPERATURE_OFFSET_REQUEST: return "3";
 	case cea2045::MessageCode::GET_TEMPERATURE_OFFSET: return "3";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST: return "6";
@@ -750,6 +752,26 @@ void UCMImpl::processSetUTCTimeResponse(cea2045::cea2045IntermediateResponse *me
 	logCtaEvent("intermediate_response", "inbound", "set_utc_time",
 		code == 0 ? "success" : "error", "", "", "", "device_response", "2", "128",
 		"", "", "", "", std::to_string(code), status);
+}
+
+static void logCyclingReply(const char* command, cea2045::cea2045IntermediateResponse *message)
+{
+	const auto code = message->responseCode;
+	const char* status = intermediateResponseCodeName(code);
+	LOG(INFO) << command << " reply: " << status << " (" << static_cast<int>(code) << ')';
+	logCtaEvent("intermediate_response", "inbound", command, code == 0 ? "success" : "error",
+		"", "", "", "device_response", "4", std::to_string(message->opCode2),
+		"", "", "", "", std::to_string(code), status);
+}
+
+void UCMImpl::processStartCyclingResponse(cea2045::cea2045IntermediateResponse *message)
+{
+	logCyclingReply("start_cycling", message);
+}
+
+void UCMImpl::processTerminateCyclingResponse(cea2045::cea2045IntermediateResponse *message)
+{
+	logCyclingReply("terminate_cycling", message);
 }
 
 void UCMImpl::processSetCapabilityBitmapResponse(cea2045::cea2045IntermediateResponse *message)

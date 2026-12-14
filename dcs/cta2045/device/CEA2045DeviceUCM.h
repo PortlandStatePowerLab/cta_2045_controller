@@ -147,6 +147,10 @@ public:
 			unsigned char dutyCycle, unsigned char startRandomizationMinutes, unsigned char endRandomizationMintues,
 			unsigned char criticality);
 	std::future<ResponseCodes> intermediateTerminateCycling(unsigned int eventID, unsigned char endRandomizationInMinutes);
+	std::future<ResponseCodes> intermediateStartCycling(
+		unsigned int eventID, unsigned int startTimeUTCSince2000, unsigned short durationInMinutes,
+		unsigned char dutyCycle, const CyclingOptions& options) override;
+	std::future<ResponseCodes> intermediateTerminateCycling(unsigned int eventID) override;
 	std::future<ResponseCodes> intermediateSetAdvancedLoadUp(
     	unsigned short duration,
     	unsigned short value,

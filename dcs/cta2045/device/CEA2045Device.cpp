@@ -221,9 +221,17 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const bool expectsOffsetReply = settingOffset || response->getMessageCode() == MessageCode::GET_TEMPERATURE_OFFSET;
 	const auto length = messageHeader->getLength();
 	const bool offsetGetReply = offsetReply && (length == 5 || length == 6);
+	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
+	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
+	const auto requestCode = response->getMessageCode();
+	const unsigned int expectedCyclingReply = requestCode == MessageCode::START_CYCLING_REQUEST
+		? startCyclingReply : requestCode == MessageCode::TERMINATE_CYCLING_REQUEST
+			? terminateCyclingReply : 0;
+	const bool cyclingReply = intermediateOpcode == startCyclingReply || intermediateOpcode == terminateCyclingReply;
 	if (capabilityReply != expectsCapabilityReply || utcGetReply
 		|| utcReply != expectsUtcSetReply || offsetReply != expectsOffsetReply
-		|| (settingOffset && offsetGetReply))
+		|| (settingOffset && offsetGetReply)
+		|| ((cyclingReply || expectedCyclingReply != 0) && intermediateOpcode != expectedCyclingReply))
 	{
 		processRequest(messageHeader);
 		return false;

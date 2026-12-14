@@ -102,6 +102,9 @@
  */
 
 #include "../message/StartCycling.h"
+#include "../../message/CEA2045Message.h"
+#include <algorithm>
+#include <cstring>
 
 namespace cea2045
 {
@@ -129,6 +132,30 @@ StartCycling::StartCycling(unsigned int eventID, unsigned int startTimeUTCSince2
 
 //======================================================================================
 
+StartCycling::StartCycling(unsigned int eventID, unsigned int startTimeUTCSince2000,
+	unsigned short durationInMinutes, unsigned char dutyCycle, const CyclingOptions& options)
+	: StartCycling(eventID, startTimeUTCSince2000, durationInMinutes, dutyCycle,
+		options.startRandomizationMinutes, options.endRandomizationMinutes, 0xff)
+{
+	unsigned int payloadSize = 13;
+	if (options.cyclePeriodMinutes != 0)
+		payloadSize = 17;
+	else if (options.endRandomizationMinutes != 0)
+		payloadSize = 15;
+	else if (options.startRandomizationMinutes != 0)
+		payloadSize = 14;
+
+	const auto dataSize = sizeof(cea2045MessageHeader) + payloadSize;
+	const auto legacyDataSize = sizeof(m_msg) - sizeof(m_msg.checksum);
+	std::memcpy(m_variable, &m_msg, std::min(dataSize, legacyDataSize));
+	m_variable[3] = static_cast<unsigned char>(payloadSize);
+	if (options.cyclePeriodMinutes != 0)
+		m_variable[legacyDataSize] = options.cyclePeriodMinutes;
+	const auto checksum = Checksum::calculate(m_variable, dataSize);
+	std::memcpy(m_variable + dataSize, &checksum, sizeof(checksum));
+	m_variableSize = dataSize + sizeof(checksum);
+}
+
 StartCycling::~StartCycling()
 {
 }
@@ -137,14 +164,14 @@ StartCycling::~StartCycling()
 
 int StartCycling::getNumBytes()
 {
-	return sizeof(m_msg);
+	return m_variableSize != 0 ? m_variableSize : sizeof(m_msg);
 }
 
 //======================================================================================
 
 unsigned char* StartCycling::getBuffer()
 {
-	return (unsigned char *)&m_msg;
+	return m_variableSize != 0 ? m_variable : reinterpret_cast<unsigned char*>(&m_msg);
 }
 
 } /* namespace cea2045 */

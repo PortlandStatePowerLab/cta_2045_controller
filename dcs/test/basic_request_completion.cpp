@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <cta2045/device/CEA2045DeviceUCM.h>
+#include <cta2045/device/message/StartCycling.h>
 #include <cta2045/linklayer/LinkLayerCommImpl.h>
 #include <cta2045/processmessage/ProcessMessageUCM.h>
 #include <cta2045/util/Checksum.h>
@@ -646,6 +647,60 @@ static void checkSetTemperatureOffset()
     assert(readback.intermediateResponseCode == 0);
 }
 
+static void checkAutonomousCycling()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto queueReplies = [&](std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {0x06, 0x00};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(0x08, 0x02, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+    };
+    const Bytes startNow{0x04, 0x00, 0, 0, 0, 42, 0, 0, 0, 0, 0, 60, 75};
+    const Bytes terminate{0x04, 0x01, 0, 0, 0, 42};
+
+    CyclingOptions options;
+    queueReplies({{0x04, 0x80, 0}});
+    auto started = device.intermediateStartCycling(42, 0, 60, 75, options);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, startNow));
+    assert(started.get().intermediateResponseCode == 0);
+
+    options.cyclePeriodMinutes = 30;
+    Bytes custom = startNow;
+    custom.insert(custom.end(), {0, 0, 0xff, 30});
+    queueReplies({{0x04, 0x81, 0}, {0x04, 0x80, 2}});
+    auto customStart = device.intermediateStartCycling(42, 0, 60, 75, options);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, custom));
+    const auto rejection = customStart.get();
+    assert(rejection.responesCode == ResponseCode::OK && rejection.hasIntermediateResponseCode);
+    assert(rejection.intermediateResponseCode == 2);
+
+    queueReplies({{0x04, 0x80, 2}, {0x04, 0x81, 0}});
+    auto stopped = device.intermediateTerminateCycling(42);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, terminate));
+    const auto success = stopped.get();
+    assert(success.responesCode == ResponseCode::OK && success.hasIntermediateResponseCode);
+    assert(success.intermediateResponseCode == 0);
+
+    Bytes delayedStop = terminate;
+    delayedStop.push_back(5);
+    queueReplies({{0x04, 0x81, 0}});
+    auto delayed = device.intermediateTerminateCycling(42, 5);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, delayedStop));
+    assert(delayed.get().responesCode == ResponseCode::OK);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -670,4 +725,5 @@ int main()
     checkUtcTime();
     checkSetUtcTime();
     checkSetTemperatureOffset();
+    checkAutonomousCycling();
 }

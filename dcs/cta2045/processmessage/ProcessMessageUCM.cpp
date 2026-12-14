@@ -403,7 +403,7 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 
 		case IntermediateTypeCode::START_CYCLING_RESPONSE:
 		{
-			if (length < 3)
+			if (length != 3)
 				return acknowledgeMalformedReply();
 
 			cea2045IntermediateResponse *intermediateResponse = (cea2045IntermediateResponse *)message;
@@ -417,7 +417,7 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 
 		case IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE:
 		{
-			if (length < 3)
+			if (length != 3)
 				return acknowledgeMalformedReply();
 
 			cea2045IntermediateResponse *intermediateResponse = (cea2045IntermediateResponse *)message;

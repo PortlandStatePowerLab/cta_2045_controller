@@ -14,6 +14,7 @@
 #include <easylogging++.h>
 
 #include <cta2045/device/DeviceFactory.h>
+#include <cta2045/device/message/StartCycling.h>
 
 #include <cta2045/communicationport/CEA2045SerialPort.h>
 
@@ -22,6 +23,7 @@
 #include <thread>
 #include <chrono>
 #include <atomic>
+#include <array>
 
 //#include <QCoreApplication>
 #include <iostream>
@@ -293,6 +295,79 @@ static void sendTemperatureOffset(ICEA2045DeviceUCM& device, const string& input
 	}
 }
 
+static void sendCyclingCommand(ICEA2045DeviceUCM& device, const string& input, bool start)
+{
+	const std::array<unsigned int, 6> limits = start
+		? std::array<unsigned int, 6>{{0xffffffffu, 65535, 100, 255, 255, 255}}
+		: std::array<unsigned int, 6>{{0xffffffffu, 255, 0, 0, 0, 0}};
+	std::array<unsigned int, 6> values{};
+	const size_t maxFields = start ? 6 : 2;
+	const size_t minFields = start ? 3 : 1;
+	istringstream fields(input);
+	string token;
+	size_t count = 0;
+	while (fields >> token)
+	{
+		istringstream number(token);
+		long long value;
+		char trailing;
+		if (count == maxFields || !(number >> value) || (number >> trailing)
+			|| value < 0 || value > limits[count])
+		{
+			cout << "Invalid cycling input. No command sent." << endl;
+			return;
+		}
+		values[count++] = static_cast<unsigned int>(value);
+	}
+	if (count < minFields || (start && count == maxFields && values[5] == 0))
+	{
+		cout << "Invalid cycling input. No command sent." << endl;
+		return;
+	}
+
+	const char* command = start ? "start_cycling" : "terminate_cycling";
+	const char* opcode2 = start ? "0" : "1";
+	string details = "cycling_event_id=" + to_string(values[0]);
+	CyclingOptions options;
+	if (start)
+	{
+		options.startRandomizationMinutes = static_cast<unsigned char>(values[3]);
+		options.endRandomizationMinutes = static_cast<unsigned char>(values[4]);
+		options.cyclePeriodMinutes = static_cast<unsigned char>(values[5]);
+		details += ", duration_minutes=" + to_string(values[1])
+			+ ", reduction_percent=" + to_string(values[2])
+			+ ", start_randomization_minutes=" + to_string(values[3])
+			+ ", end_randomization_minutes=" + to_string(values[4])
+			+ ", cycle_period_minutes=" + to_string(values[5] == 0 ? 60 : values[5]);
+	}
+	else
+		details += ", end_randomization_minutes=" + to_string(values[1]);
+
+	logCtaEvent("command_sent", "outbound", command, "pending",
+		input, details, "", "interactive", "4", opcode2);
+	try
+	{
+		const auto result = start
+			? device.intermediateStartCycling(values[0], 0, static_cast<unsigned short>(values[1]),
+				static_cast<unsigned char>(values[2]), options).get()
+			: count == 2 ? device.intermediateTerminateCycling(values[0], static_cast<unsigned char>(values[1])).get()
+				: device.intermediateTerminateCycling(values[0]).get();
+		const string status = queryCompletion(result);
+		const bool hasStatus = result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode;
+		logCtaEvent("command_completed", "outbound", command, status,
+			input, details, "", "interactive", "4", opcode2, "", "", "", "",
+			hasStatus ? to_string(result.intermediateResponseCode) : "", hasStatus ? status : "");
+		cout << (start ? "Start Cycling" : "Terminate Cycling") << " for event "
+			 << values[0] << " returned " << status << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", command, "error",
+			input, error.what(), "", "interactive", "4", opcode2);
+		cout << "Cycling request failed: " << error.what() << endl;
+	}
+}
+
 static string describePriceByte(unsigned char code, bool duration = false)
 {
 	ostringstream description;
@@ -488,6 +563,8 @@ int main(int argc, char* argv[])
         cout<<"s- Shed\n";
 		cout<<"f- Get temperature offset\n";
 		cout<<"F- Set temperature offset\n";
+		cout<<"y- Start autonomous cycling now\n";
+		cout<<"Y- Terminate autonomous cycling\n";
 		cout<<"t- Get present temperature\n";
 		cout<<"j- Get temperature setpoints\n";
 		cout<<"w- Set temperature setpoints\n";
@@ -750,6 +827,21 @@ int main(int argc, char* argv[])
 				string input;
 				if (!getline(cin, input)) { shutdown = true; break; }
 				sendTemperatureOffset(*device, input);
+				break;
+			}
+
+			case 'y':
+			case 'Y':
+			{
+				const bool start = c == 'y';
+				cout << (start
+					? "Enter event ID, duration in minutes, and percent reduction (0-100).\n"
+					  "Optional trailing fields: start randomization, end randomization, cycle period (minutes).\n"
+					  "Examples: 42 60 75  or  42 60 75 0 0 30\n> "
+					: "Enter the event ID and optional end randomization in minutes (e.g. 42): ");
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				sendCyclingCommand(*device, input, start);
 				break;
 			}
 

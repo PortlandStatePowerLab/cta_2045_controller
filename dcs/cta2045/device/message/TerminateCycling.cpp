@@ -102,6 +102,7 @@
  */
 
 #include "../message/TerminateCycling.h"
+#include <cstring>
 
 namespace cea2045
 {
@@ -122,6 +123,16 @@ TerminateCycling::TerminateCycling(unsigned int eventID, unsigned char endRandom
 
 //======================================================================================
 
+TerminateCycling::TerminateCycling(unsigned int eventID) : TerminateCycling(eventID, 0)
+{
+	const auto dataSize = sizeof(m_minimal) - sizeof(m_msg.checksum);
+	std::memcpy(m_minimal, &m_msg, dataSize);
+	m_minimal[3] = 6;
+	const auto checksum = Checksum::calculate(m_minimal, dataSize);
+	std::memcpy(m_minimal + dataSize, &checksum, sizeof(checksum));
+	m_hasRandomization = false;
+}
+
 TerminateCycling::~TerminateCycling()
 {
 }
@@ -130,14 +141,14 @@ TerminateCycling::~TerminateCycling()
 
 int TerminateCycling::getNumBytes()
 {
-	return sizeof(m_msg);
+	return m_hasRandomization ? sizeof(m_msg) : sizeof(m_minimal);
 }
 
 //======================================================================================
 
 unsigned char* TerminateCycling::getBuffer()
 {
-	return (unsigned char *)&m_msg;
+	return m_hasRandomization ? reinterpret_cast<unsigned char*>(&m_msg) : m_minimal;
 }
 
 } /* namespace cea2045 */

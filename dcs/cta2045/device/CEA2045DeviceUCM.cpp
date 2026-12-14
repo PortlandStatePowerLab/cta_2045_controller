@@ -223,6 +223,19 @@ std::future<ResponseCodes> CEA2045DeviceUCM::intermediateTerminateCycling(unsign
 
 //======================================================================================
 
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateStartCycling(
+	unsigned int eventID, unsigned int startTimeUTCSince2000, unsigned short durationInMinutes,
+	unsigned char dutyCycle, const CyclingOptions& options)
+{
+	return queueRequest(new StartCycling(eventID, startTimeUTCSince2000, durationInMinutes,
+		dutyCycle, options));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateTerminateCycling(unsigned int eventID)
+{
+	return queueRequest(new TerminateCycling(eventID));
+}
+
 std::future<ResponseCodes> CEA2045DeviceUCM::basicCriticalPeakEvent(unsigned char eventDuration)
 {
 	return queueRequest(new Basic(MessageCode::BASIC_CRITICAL_PEAK_EVENT_REQUEST,

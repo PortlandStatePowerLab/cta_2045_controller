@@ -109,6 +109,8 @@
 namespace cea2045
 {
 
+struct CyclingOptions;
+
 class ICEA2045DeviceUCM
 {
 public:
@@ -145,6 +147,10 @@ public:
 			unsigned char dutyCycle, unsigned char startRandomizationMinutes, unsigned char endRandomizationMintues,
 			unsigned char criticality) = 0;
 	virtual std::future<ResponseCodes> intermediateTerminateCycling(unsigned int eventID, unsigned char endRandomizationInMinutes) = 0;
+	virtual std::future<ResponseCodes> intermediateStartCycling(
+		unsigned int eventID, unsigned int startTimeUTCSince2000, unsigned short durationInMinutes,
+		unsigned char dutyCycle, const CyclingOptions& options) = 0;
+	virtual std::future<ResponseCodes> intermediateTerminateCycling(unsigned int eventID) = 0;
 	virtual std::future<ResponseCodes> intermediateSetAdvancedLoadUp(
     	unsigned short duration,
     	unsigned short value,

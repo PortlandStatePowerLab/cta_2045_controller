@@ -110,15 +110,27 @@
 namespace cea2045
 {
 
+struct CyclingOptions
+{
+	unsigned char startRandomizationMinutes = 0;
+	unsigned char endRandomizationMinutes = 0;
+	unsigned char cyclePeriodMinutes = 0; // Zero omits the field.
+};
+
 class StartCycling : public Message
 {
 private:
 	cea2045StartCyclingRequest m_msg;
+	unsigned char m_variable[sizeof(cea2045StartCyclingRequest) + 1] = {};
+	unsigned int m_variableSize = 0;
 
 public:
 	StartCycling(unsigned int eventID, unsigned int startTimeUTCSince2000, unsigned short durationInMinutes,
 			unsigned char dutyCycle, unsigned char startRandomizationMinutes, unsigned char endRandomizationMintues,
 			unsigned char criticality);
+	StartCycling(unsigned int eventID, unsigned int startTimeUTCSince2000,
+			unsigned short durationInMinutes, unsigned char dutyCycle,
+			const CyclingOptions& options);
 
 	virtual ~StartCycling();
 

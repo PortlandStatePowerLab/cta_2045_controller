@@ -114,9 +114,12 @@ class TerminateCycling: public Message
 {
 private:
 	cea2045TerminateCyclingRequest m_msg;
+	unsigned char m_minimal[sizeof(cea2045TerminateCyclingRequest) - 1] = {};
+	bool m_hasRandomization = true;
 
 public:
 	TerminateCycling(unsigned int eventID, unsigned char endRandomizationInMinutes);
+	explicit TerminateCycling(unsigned int eventID);
 	virtual ~TerminateCycling();
 
 	virtual int getNumBytes();
