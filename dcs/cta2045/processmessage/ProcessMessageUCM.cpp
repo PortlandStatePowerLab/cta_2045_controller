@@ -138,13 +138,10 @@ void ProcessMessageUCM::processLinkLayerAckNak(ILinkLayerCommSend *linkLayer, ce
 
 void ProcessMessageUCM::processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message)
 {
-	unsigned short messageType = *((unsigned short *)(message));
-
-	MessageTypeCode messageTypeCode = ConvertEnums::convertMessageType(messageType);
-
-	bool messageTypeIsSuppported = m_ucm->isMessageTypeSupported(messageTypeCode);
-
-	if (messageTypeIsSuppported)
+	unsigned short messageType;
+	std::memcpy(&messageType, message, sizeof(messageType));
+	const auto code = ConvertEnums::convertMessageType(messageType);
+	if (m_ucm->isMessageTypeSupported(code))
 	{
 		linkLayer->sendLinkLayerAck();
 	}

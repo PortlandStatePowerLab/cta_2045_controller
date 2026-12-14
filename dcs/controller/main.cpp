@@ -135,6 +135,35 @@ string queryCompletion(const ResponseCodes& result)
     return responseCodeName(result.responesCode);
 }
 
+static void probeMessageType(ICEA2045DeviceUCM& device, bool dataLink)
+{
+	const char* command = dataLink ? "support_data_link_messages" : "support_intermediate_messages";
+	const char* target = dataLink ? "08 03" : "08 02";
+	logCtaEvent("query_sent", "outbound", command, "pending", target, "", "", "startup");
+	try
+	{
+		const auto reply = dataLink ? device.querySuportDataLinkMessages().get()
+			: device.querySuportIntermediateMessages().get();
+		const bool rejected = reply.responesCode == ResponseCode::NAK;
+		string status = responseCodeName(reply.responesCode);
+		if (reply.responesCode == ResponseCode::OK)
+			status = "supported";
+		else if (rejected && reply.nak == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE)
+			status = "unsupported_message_type";
+
+		const string nak = rejected ? to_string(static_cast<int>(reply.nak)) : "";
+		logCtaEvent("query_completed", "outbound", command, status, target,
+			"", "", "startup", "", "", nak);
+		LOG(INFO) << "Message Type Supported " << target << ": " << status;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("query_exception", "outbound", command, "error", target,
+			error.what(), "", "startup");
+		LOG(WARNING) << "Message Type Supported " << target << ": " << error.what();
+	}
+}
+
 ResponseCodes collectTemperatureQuery(shared_ptr<ICEA2045DeviceUCM> dev, bool setpoints,
         const string& source = "periodic")
 {
@@ -495,11 +524,15 @@ int main(int argc, char* argv[])
 		"communication_started", "internal", "cta2045", "started",
 		"", "", "", "controller");
 
+	probeMessageType(*device, true);
 	logCtaEvent("query_sent", "outbound", "query_max_payload", "pending",
 		"", "", "", "startup", "24", "0");
 	const ResponseCodes maxPayloadResult = device->queryMaxPayload().get();
 	logCtaEvent("query_completed", "outbound", "query_max_payload",
-		responseCodeName(maxPayloadResult.responesCode), "", "", "", "startup", "24", "0");
+		responseCodeName(maxPayloadResult.responesCode), "", "", "", "startup", "24", "0",
+		maxPayloadResult.responesCode == ResponseCode::NAK
+			? to_string(static_cast<int>(maxPayloadResult.nak)) : "");
+	probeMessageType(*device, false);
 	const auto nextUtcSync = syncUtcTime(*device, "startup");
 
 	logCtaEvent(

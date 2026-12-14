@@ -126,6 +126,14 @@ above it completes with `payload_too_large` before transmission. If the
 query fails, startup continues with the peer limit unknown. The query and
 reply are recorded in `cta_events.csv`.
 
+Startup probes Data Link support before Query Max Payload Length and probes
+Intermediate DR support before the first Intermediate request. The probe
+rows in `cta_events.csv` identify the target message type in `argument`
+and distinguish `supported`, `unsupported_message_type`, and
+`no_ack_received`. Other Link NAKs retain their numeric reason. These
+probes collect station evidence. They do not gate the current startup or
+change the unknown-payload-limit fallback.
+
 Intermediate response handlers validate the fields they decode. A malformed
 reply that passed link checks can receive a Link ACK and still complete the
 request as `invalid_response`. A valid Commodity Read error reply retains

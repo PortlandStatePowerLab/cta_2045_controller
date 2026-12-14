@@ -701,6 +701,53 @@ static void checkAutonomousCycling()
     assert(delayed.get().responesCode == ResponseCode::OK);
 }
 
+static void checkMessageTypeProbes()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    ProcessMessageMock processor;
+    CEA2045DeviceUCM device(&link, &processor);
+    const Bytes ack{0x06, 0x00};
+    const Bytes dataLink{0x08, 0x03, 0, 0, 0x76, 0xd3};
+    const Bytes intermediate{0x08, 0x02, 0, 0, 0x7a, 0xd0};
+    port.replyOnSend = ack;
+    auto dataLinkProbe = device.querySuportDataLinkMessages();
+    device.processNextRequest();
+    assert(dataLinkProbe.get().responesCode == ResponseCode::OK);
+    assert(port.sent.front() == dataLink);
+
+    port.replyOnSend = {0x15, 0x06};
+    auto intermediateProbe = device.querySuportIntermediateMessages();
+    device.processNextRequest();
+    const auto rejected = intermediateProbe.get();
+    assert(rejected.responesCode == ResponseCode::NAK);
+    assert(rejected.nak == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE);
+    assert(port.sent.back() == intermediate);
+
+    port.replyOnSend = {0x15, 0x03};
+    auto checksumNak = device.querySuportIntermediateMessages();
+    device.processNextRequest();
+    const auto checksumResult = checksumNak.get();
+    assert(checksumResult.responesCode == ResponseCode::NAK);
+    assert(checksumResult.nak == LinkLayerNakCode::CHECKSUM_ERROR);
+
+    auto silence = device.querySuportDataLinkMessages();
+    device.processNextRequest();
+    assert(silence.get().responesCode == ResponseCode::NO_ACK_RECEIVED);
+
+    port.replyOnSend = ack;
+    auto basicProbe = device.queryMessageTypeSupported(MessageCode::NONE, 0x08, 0x01);
+    device.processNextRequest();
+    assert(basicProbe.get().responesCode == ResponseCode::OK);
+    assert(port.sent.back() == makeFrame(0x08, 0x01, {}));
+
+    const std::vector<Bytes> ackOnly{ack};
+    const std::vector<Bytes> unsupported{{0x15, 0x06}};
+    assert(receive(dataLink) == ackOnly);
+    assert(receive(intermediate) == ackOnly);
+    assert(receive(makeFrame(0x08, 0x04, {})) == unsupported);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -726,4 +773,5 @@ int main()
     checkSetUtcTime();
     checkSetTemperatureOffset();
     checkAutonomousCycling();
+    checkMessageTypeProbes();
 }

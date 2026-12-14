@@ -468,8 +468,7 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 	if (!waitForAck(request.get(), buffer, request->getMessageCode()))
 		return;
 
-	if (request->getMessageCode() == MessageCode::SUPPORT_DATALINK_MESSAGES ||
-			request->getMessageCode() == MessageCode::SUPPORT_INTERMEDIATE_MESSAGES)
+	if (dynamic_cast<const QueryMessageTypeSupported *>(request.get()) != nullptr)
 	{
 		request->setResponseCode(ResponseCode::OK);
 		return;
