@@ -434,6 +434,56 @@ static void checkRelativePrices()
     assert(port.sent.size() == 1);
 }
 
+static void checkCapabilityBitmap()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto queueReplies = [&](std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {0x06, 0x00};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(0x08, 0x02, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+    };
+
+    queueReplies({{0x03, 0x84, 0x01}, {0x01, 0x83, 0x00}});
+    auto enabled = device.intermediateSetCapabilityBit(6, true);
+    device.processNextRequest();
+    const auto success = enabled.get();
+    assert(success.responesCode == ResponseCode::OK && success.hasIntermediateResponseCode);
+    assert(success.intermediateResponseCode == 0);
+    assert(port.sent.front() == makeFrame(0x08, 0x02, {0x01, 0x03, 0x06, 0x01}));
+    assert(port.sent.size() == 3); // Request and Link ACKs for both valid replies.
+
+    queueReplies({{0x01, 0x83, 0x02}});
+    auto disabled = device.intermediateSetCapabilityBit(6, false);
+    device.processNextRequest();
+    const auto rejection = disabled.get();
+    assert(rejection.responesCode == ResponseCode::OK && rejection.hasIntermediateResponseCode);
+    assert(rejection.intermediateResponseCode == 2);
+    assert(port.sent.front() == makeFrame(0x08, 0x02, {0x01, 0x03, 0x06, 0x00}));
+
+    for (const Bytes& malformed : {Bytes{0x01, 0x83}, Bytes{0x01, 0x83, 0x00, 0x00}})
+    {
+        queueReplies({malformed});
+        auto result = device.intermediateSetCapabilityBit(6, true);
+        device.processNextRequest();
+        assert(result.get().responesCode == ResponseCode::INVALID_RESPONSE);
+    }
+
+    queueReplies({{0x01, 0x83, 0x00}, {0x03, 0x84, 0x01}});
+    auto temperature = device.intermediateGetPresentTemperature();
+    device.processNextRequest();
+    const auto temperatureStatus = temperature.get();
+    assert(temperatureStatus.responesCode == ResponseCode::OK && temperatureStatus.hasIntermediateResponseCode);
+    assert(temperatureStatus.intermediateResponseCode == 1);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -454,4 +504,5 @@ int main()
     checkSerialFrameRecovery();
     checkPowerLevelRequest();
     checkRelativePrices();
+    checkCapabilityBitmap();
 }

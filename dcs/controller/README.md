@@ -63,6 +63,11 @@ group. A successful group completion in `cta_events.csv` records
 `completion=link_ack` in the details. Application ACK/NAK messages are
 logged separately as received.
 
+Menu options `v` and `x` request enabling or clearing Advanced Load Up
+capability bit 6. The menu reports the status from the matching three-byte
+`01 83` reply. Requests, replies, and completion are recorded in
+`cta_events.csv`. A Link ACK alone does not confirm the setting changed.
+
 The controller defaults to `--outside-comm=manual`. In this mode it sends
 Outside Communication Connection Status (`0x0E`) on interactive or scheduled
 `o` commands, and `z` still reports disconnected at shutdown.

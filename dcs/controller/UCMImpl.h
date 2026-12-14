@@ -46,6 +46,7 @@ public:
 
 	virtual void processMaxPayloadResponse(cea2045::MaxPayloadLengthCode maxPayload);
 	virtual void processDeviceInfoResponse(cea2045::cea2045DeviceInfoResponse *message);
+	void processSetCapabilityBitmapResponse(cea2045::cea2045IntermediateResponse *message) override;
 	virtual void processCommodityResponse(cea2045::cea2045CommodityResponse *message);
 	virtual void processSetEnergyPriceResponse(cea2045::cea2045IntermediateResponse *message) {};
 	virtual void processSetTemperatureOffsetResponse(cea2045::cea2045IntermediateResponse *message) {};

@@ -296,6 +296,17 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 			return true;
 		}
 
+		case IntermediateTypeCode::SET_CAPABILITY_BITMAP_RESPONSE:
+		{
+			if (length != 3)
+				return acknowledgeMalformedReply();
+
+			m_ucm->processSetCapabilityBitmapResponse(
+				reinterpret_cast<cea2045IntermediateResponse *>(message));
+			linkLayer->sendLinkLayerAck();
+			return true;
+		}
+
 		case IntermediateTypeCode::COMMODITY_RESPONSE:
 		{
 			cea2045CommodityResponse *commodityResponse = (cea2045CommodityResponse *)message;

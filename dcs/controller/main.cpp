@@ -168,6 +168,32 @@ static void reportOutsideCommunication(
 	}
 }
 
+static void setAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
+{
+	constexpr unsigned char bit = 6;
+	const char* action = enabled ? "enable" : "disable";
+	const string argument = string("bit=6, action=") + action;
+	cout << "Requesting Advanced Load Up capability bit 6 " << action << endl;
+	logCtaEvent("command_sent", "outbound", "set_capability_bit", "pending",
+		argument, "", "", "interactive", "1", "3");
+	try
+	{
+		const auto result = device.intermediateSetCapabilityBit(bit, enabled).get();
+		const string status = queryCompletion(result);
+		const bool hasStatus = result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode;
+		logCtaEvent("command_completed", "outbound", "set_capability_bit", status,
+			argument, "", "", "interactive", "1", "3", "", "", "", "",
+			hasStatus ? to_string(result.intermediateResponseCode) : "", hasStatus ? status : "");
+		cout << "Set Capability Bitmap: " << status << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", "set_capability_bit", "error",
+			argument, error.what(), "", "interactive", "1", "3");
+		cout << "Set Capability Bitmap failed: " << error.what() << endl;
+	}
+}
+
 static string describePriceByte(unsigned char code, bool duration = false)
 {
 	ostringstream description;
@@ -543,14 +569,9 @@ int main(int argc, char* argv[])
 				break;
 			
 			case 'v':
-    			cout << "Enabling Advanced Load Up capability bit 6..." << endl;
-    			device->intermediateSetCapabilityBit(6, true).get();
-    			break;
-				
 			case 'x':
-    			cout << "Disabling Advanced Load Up capability bit 6..." << endl;
-    			device->intermediateSetCapabilityBit(6, false).get();
-    			break;
+				setAdvancedLoadUpCapability(*device, c == 'v');
+				break;
 			
 			case 'z':
 				stopService = true;

@@ -205,6 +205,17 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 			? ResponseCode::INVALID_RESPONSE : ResponseCode::OK);
 		return true;
 	}
+	const auto *payload = reinterpret_cast<const unsigned char *>(messageHeader) + sizeof(*messageHeader);
+	const bool capabilityReply = messageHeader->isIntermediateMessage()
+		&& messageHeader->getLength() >= 2
+		&& ((static_cast<unsigned int>(payload[0]) << 8) | payload[1])
+			== static_cast<unsigned int>(IntermediateTypeCode::SET_CAPABILITY_BITMAP_RESPONSE);
+	const bool expectsCapabilityReply = response->getMessageCode() == MessageCode::SET_CAPABILITY_BIT_REQUEST;
+	if (capabilityReply != expectsCapabilityReply)
+	{
+		processRequest(messageHeader);
+		return false;
+	}
 	auto *requestHeader = reinterpret_cast<cea2045MessageHeader *>(response->getBuffer());
 	const bool expectsBasic = response->getNumBytes() >= static_cast<int>(sizeof(cea2045Basic))
 		&& requestHeader->isBasicMessage();

@@ -252,6 +252,7 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_PRESENT_RELATIVE_PRICE_REQUEST: return "7";
 	case cea2045::MessageCode::BASIC_NEXT_RELATIVE_PRICE_REQUEST: return "8";
 	case cea2045::MessageCode::BASIC_TIME_REMAINING_PRICE_REQUEST: return "9";
+	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST: return "1";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST: return "6";
 	default: return "";
 	}
@@ -709,6 +710,16 @@ void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* messag
 }
 
 //======================================================================================
+
+void UCMImpl::processSetCapabilityBitmapResponse(cea2045::cea2045IntermediateResponse *message)
+{
+	const auto code = message->responseCode;
+	const char* name = intermediateResponseCodeName(code);
+	LOG(INFO) << "set capability bit response: " << name << " (" << static_cast<int>(code) << ')';
+	logCtaEvent("intermediate_response", "inbound", "set_capability_bit",
+		code == 0 ? "success" : "error", "", "", "", "device_response", "1", "131",
+		"", "", "", "", std::to_string(code), name);
+}
 
 void UCMImpl::processSetAdvancedLoadUpResponse(
 		cea2045::cea2045IntermediateResponse *message)
