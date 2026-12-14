@@ -217,6 +217,15 @@ request is read-only. Capability bitmap bit 3 advertises support, but manual
 queries are allowed even when it is clear so device behavior can be checked.
 The value is unsigned 8-bit whole degrees, with units 0 = F and 1 = C.
 
+Uppercase `F` sends a Set Temperature Offset request. Enter a whole-degree
+offset from 0 to 255, a unit (`0` for F or `1` for C), and optionally a
+decimal Basic DR curtailment opcode. For example, `4 0` requests an immediate
+4 °F offset, while `4 0 1` requests a 4 °F offset to use when Shed is received.
+The menu reports the device status from a three-byte `03 82` reply.
+The command and its result are logged in `cta_events.csv`. Use lowercase
+`f` with the matching opcode, or a blank input for the current offset, to
+check what the heater reports.
+
 New event logs have numeric `cta_temperature_offset`, `cta_temperature_offset_unit`
 (`F`/`C`), and optional `cta_temperature_offset_basic_dr_opcode` columns. Error,
 short status-only, and malformed replies leave these blank and retain response

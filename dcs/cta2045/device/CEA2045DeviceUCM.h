@@ -137,6 +137,8 @@ public:
 	std::future<ResponseCodes> intermediateGetPresentTemperature();
 
 	std::future<ResponseCodes> intermediateSetTemperatureOffset(unsigned char temperatureOffset, TemperatureUnits units);
+	std::future<ResponseCodes> intermediateSetTemperatureOffset(
+		unsigned char temperatureOffset, TemperatureUnits units, unsigned char basicDrCode) override;
 	std::future<ResponseCodes> intermediateSetSetpoints(unsigned short deviceType, TemperatureUnits units, unsigned short setpoint1, unsigned short setpoint2);
 	std::future<ResponseCodes> intermediateSetEnergyPrice(unsigned short currentPrice, unsigned short currencyCode,
 			unsigned char digitsAfterDecimalPoint, unsigned int expirationDatetimeUTC,

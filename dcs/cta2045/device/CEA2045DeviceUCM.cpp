@@ -183,6 +183,12 @@ std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetTemperatureOffset(un
 
 //======================================================================================
 
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetTemperatureOffset(
+	unsigned char temperatureOffset, TemperatureUnits units, unsigned char basicDrCode)
+{
+	return queueRequest(new SetTemperatureOffset(temperatureOffset, units, basicDrCode));
+}
+
 std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetSetpoints(unsigned short deviceType, TemperatureUnits units, unsigned short setpoint1, unsigned short setpoint2)
 {
 	return queueRequest(new SetSetpoints(deviceType, units, setpoint1, setpoint2));

@@ -215,8 +215,15 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const bool utcReply = intermediateOpcode == static_cast<unsigned int>(IntermediateTypeCode::UTC_TIME_RESPONSE);
 	const bool utcGetReply = utcReply && messageHeader->getLength() == 9;
 	const bool expectsUtcSetReply = response->getMessageCode() == MessageCode::SET_UTC_TIME_REQUEST;
+	const bool offsetReply = intermediateOpcode
+		== static_cast<unsigned int>(IntermediateTypeCode::GET_SET_TEMPERATURE_OFFSET_RESPONSE);
+	const bool settingOffset = response->getMessageCode() == MessageCode::SET_TEMPERATURE_OFFSET_REQUEST;
+	const bool expectsOffsetReply = settingOffset || response->getMessageCode() == MessageCode::GET_TEMPERATURE_OFFSET;
+	const auto length = messageHeader->getLength();
+	const bool offsetGetReply = offsetReply && (length == 5 || length == 6);
 	if (capabilityReply != expectsCapabilityReply || utcGetReply
-		|| utcReply != expectsUtcSetReply)
+		|| utcReply != expectsUtcSetReply || offsetReply != expectsOffsetReply
+		|| (settingOffset && offsetGetReply))
 	{
 		processRequest(messageHeader);
 		return false;
@@ -257,7 +264,7 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		const bool valid = m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
 		if (valid && messageHeader->getLength() < 3)
 			return false; // A valid inbound request can arrive while waiting for a reply.
-		if (!valid)
+		if (!valid || (settingOffset && length != 3))
 		{
 			response->setResponseCode(ResponseCode::INVALID_RESPONSE);
 			return true;

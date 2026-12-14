@@ -237,6 +237,62 @@ static void setAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
 	}
 }
 
+static bool parseDecimalByte(const string& token, unsigned char& value)
+{
+	istringstream digits(token);
+	long parsed;
+	char trailing;
+	if (!(digits >> parsed) || (digits >> trailing) || parsed < 0 || parsed > 255)
+		return false;
+	value = static_cast<unsigned char>(parsed);
+	return true;
+}
+
+static void sendTemperatureOffset(ICEA2045DeviceUCM& device, const string& input)
+{
+	istringstream fields(input);
+	string offsetText, unitsText, targetText, extra;
+	unsigned char offset = 0, target = 0;
+	if (!(fields >> offsetText >> unitsText) || !parseDecimalByte(offsetText, offset)
+		|| (unitsText != "0" && unitsText != "1"))
+	{
+		cout << "Invalid input. No command sent." << endl;
+		return;
+	}
+	const bool targeted = static_cast<bool>(fields >> targetText);
+	if (targeted && (!parseDecimalByte(targetText, target) || (fields >> extra)))
+	{
+		cout << "Invalid input. No command sent." << endl;
+		return;
+	}
+
+	const TemperatureUnits units = unitsText == "0" ? TemperatureUnits::F : TemperatureUnits::C;
+	const string details = string("offset=") + to_string(offset)
+		+ (units == TemperatureUnits::F ? " F" : " C")
+		+ (targeted ? ", basic_dr_opcode=" + to_string(target) : ", mode=immediate");
+	cout << "Sending Set Temperature Offset (" << details << ')' << endl;
+	logCtaEvent("command_sent", "outbound", "set_temperature_offset", "pending",
+		input, details, "", "interactive", "3", "2");
+	try
+	{
+		const auto result = targeted
+			? device.intermediateSetTemperatureOffset(offset, units, target).get()
+			: device.intermediateSetTemperatureOffset(offset, units).get();
+		const string status = queryCompletion(result);
+		const bool hasStatus = result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode;
+		logCtaEvent("command_completed", "outbound", "set_temperature_offset", status,
+			input, details, "", "interactive", "3", "2", "", "", "", "",
+			hasStatus ? to_string(result.intermediateResponseCode) : "", hasStatus ? status : "");
+		cout << "Set Temperature Offset: " << status << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", "set_temperature_offset", "error",
+			input, error.what(), "", "interactive", "3", "2");
+		cout << "Set Temperature Offset failed: " << error.what() << endl;
+	}
+}
+
 static string describePriceByte(unsigned char code, bool duration = false)
 {
 	ostringstream description;
@@ -431,6 +487,7 @@ int main(int argc, char* argv[])
 		cout<<"R- Present and next relative price group\n";
         cout<<"s- Shed\n";
 		cout<<"f- Get temperature offset\n";
+		cout<<"F- Set temperature offset\n";
 		cout<<"t- Get present temperature\n";
 		cout<<"j- Get temperature setpoints\n";
 		cout<<"w- Set temperature setpoints\n";
@@ -684,6 +741,18 @@ int main(int argc, char* argv[])
                 break;
             }
 			
+			case 'F':
+			{
+				cout << "Enter offset in whole degrees (0-255), units (0=F, 1=C), "
+					 << "and optionally a decimal Basic DR opcode.\n"
+					 << "Example: 4 0 1 sets a 4 F offset for Shed. "
+					 << "Omit the opcode to request an immediate offset.\n> ";
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				sendTemperatureOffset(*device, input);
+				break;
+			}
+
 			case 'j':
 				cout << "Temperature setpoint GET: "
 					 << responseCodeName(device->intermediateGetSetPoint().get().responesCode)

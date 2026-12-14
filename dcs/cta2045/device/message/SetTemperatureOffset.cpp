@@ -102,6 +102,7 @@
  */
 
 #include "../message/SetTemperatureOffset.h"
+#include <cstring>
 
 namespace cea2045
 {
@@ -122,6 +123,18 @@ SetTemperatureOffset::SetTemperatureOffset(unsigned char temperatureOffset, Temp
 
 //======================================================================================
 
+SetTemperatureOffset::SetTemperatureOffset(unsigned char temperatureOffset, TemperatureUnits units,
+	unsigned char basicDrCode) : SetTemperatureOffset(temperatureOffset, units)
+{
+	const auto dataSize = sizeof(m_msg) - sizeof(m_msg.checksum);
+	std::memcpy(m_targeted, &m_msg, dataSize);
+	m_targeted[3] = 5;
+	m_targeted[dataSize] = basicDrCode;
+	const unsigned short checksum = Checksum::calculate(m_targeted, dataSize + 1);
+	std::memcpy(m_targeted + dataSize + 1, &checksum, sizeof(checksum));
+	m_hasTarget = true;
+}
+
 SetTemperatureOffset::~SetTemperatureOffset()
 {
 }
@@ -130,14 +143,14 @@ SetTemperatureOffset::~SetTemperatureOffset()
 
 int SetTemperatureOffset::getNumBytes()
 {
-	return sizeof(m_msg);
+	return m_hasTarget ? sizeof(m_targeted) : sizeof(m_msg);
 }
 
 //======================================================================================
 
 unsigned char* SetTemperatureOffset::getBuffer()
 {
-	return (unsigned char *)&m_msg;
+	return m_hasTarget ? m_targeted : reinterpret_cast<unsigned char*>(&m_msg);
 }
 
 } /* namespace cea2045 */

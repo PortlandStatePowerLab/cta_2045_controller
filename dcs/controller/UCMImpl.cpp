@@ -257,6 +257,8 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_TIME_REMAINING_PRICE_REQUEST: return "9";
 	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST: return "1";
 	case cea2045::MessageCode::SET_UTC_TIME_REQUEST: return "2";
+	case cea2045::MessageCode::SET_TEMPERATURE_OFFSET_REQUEST: return "3";
+	case cea2045::MessageCode::GET_TEMPERATURE_OFFSET: return "3";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST: return "6";
 	default: return "";
 	}

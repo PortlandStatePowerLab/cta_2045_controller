@@ -597,6 +597,55 @@ static void checkSetUtcTime()
     assert(noReply.responesCode == ResponseCode::TIMEOUT);
 }
 
+static void checkSetTemperatureOffset()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto queueReplies = [&](std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {0x06, 0x00};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(0x08, 0x02, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+    };
+
+    queueReplies({{0x03, 0x82, 0}});
+    auto immediate = device.intermediateSetTemperatureOffset(4, TemperatureUnits::C);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, {0x03, 0x02, 4, 1}));
+    const auto accepted = immediate.get();
+    assert(accepted.responesCode == ResponseCode::OK && accepted.hasIntermediateResponseCode);
+    assert(accepted.intermediateResponseCode == 0);
+
+    // A valid GET readback must not complete a targeted SET.
+    queueReplies({{0x03, 0x82, 0, 6, 0, CPP}, {0x03, 0x82, 2}});
+    auto targeted = device.intermediateSetTemperatureOffset(4, TemperatureUnits::F, SHED);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, {0x03, 0x02, 4, 0, SHED}));
+    assert(port.sent.size() == 3);
+    const auto rejected = targeted.get();
+    assert(rejected.responesCode == ResponseCode::OK && rejected.hasIntermediateResponseCode);
+    assert(rejected.intermediateResponseCode == 2);
+
+    queueReplies({{0x03, 0x82, 0, 6}});
+    auto malformed = device.intermediateSetTemperatureOffset(4, TemperatureUnits::F);
+    device.processNextRequest();
+    assert(malformed.get().responesCode == ResponseCode::INVALID_RESPONSE);
+
+    queueReplies({{0x03, 0x82, 0, 6, 0, CPP}});
+    auto get = device.intermediateGetTemperatureOffset(CPP);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, {0x03, 0x02, CPP}));
+    const auto readback = get.get();
+    assert(readback.responesCode == ResponseCode::OK && readback.hasIntermediateResponseCode);
+    assert(readback.intermediateResponseCode == 0);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -620,4 +669,5 @@ int main()
     checkCapabilityBitmap();
     checkUtcTime();
     checkSetUtcTime();
+    checkSetTemperatureOffset();
 }

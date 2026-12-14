@@ -114,9 +114,13 @@ class SetTemperatureOffset: public Message
 {
 private:
 	cea2045SetTemperateOffsetRequest m_msg;
+	unsigned char m_targeted[sizeof(cea2045SetTemperateOffsetRequest) + 1] = {};
+	bool m_hasTarget = false;
 
 public:
 	SetTemperatureOffset(unsigned char temperatureOffset, TemperatureUnits units);
+	SetTemperatureOffset(unsigned char temperatureOffset, TemperatureUnits units,
+		unsigned char basicDrCode);
 	virtual ~SetTemperatureOffset();
 
 	virtual int getNumBytes();
