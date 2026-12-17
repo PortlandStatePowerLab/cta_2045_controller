@@ -56,6 +56,8 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::NO_ACK_RECEIVED: return "no ACK received";
 	case ResponseCode::NAK: return "NAK";
 	case ResponseCode::APPLICATION_NAK: return "Application NAK";
+	case ResponseCode::MESSAGE_TYPE_UNSUPPORTED: return "message type unsupported";
+	case ResponseCode::PAYLOAD_NOT_NEGOTIATED: return "payload not negotiated";
 	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload too large";
 	case ResponseCode::INTER_MESSAGE_TIMEOUT: return "inter-message timeout";
 	case ResponseCode::SEND_ERROR: return "send error";
@@ -383,6 +385,16 @@ int main(int argc, char* argv[])
 	if (!device->start())
 	{
 		std::cerr << "Unable to start CTA-2045 communication\n";
+		port.close();
+		return EXIT_FAILURE;
+	}
+
+	const auto negotiation = device->queryMaxPayload().get();
+	if (negotiation.responesCode != ResponseCode::OK)
+	{
+		std::cerr << "Maximum payload negotiation failed: "
+			<< responseCodeName(negotiation.responesCode) << '\n';
+		device->shutDown();
 		port.close();
 		return EXIT_FAILURE;
 	}

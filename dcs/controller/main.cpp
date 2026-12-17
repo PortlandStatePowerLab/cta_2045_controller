@@ -121,6 +121,8 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::NO_ACK_RECEIVED: return "no_ack_received";
 	case ResponseCode::NAK: return "nak";
 	case ResponseCode::APPLICATION_NAK: return "application_nak";
+	case ResponseCode::MESSAGE_TYPE_UNSUPPORTED: return "message_type_unsupported";
+	case ResponseCode::PAYLOAD_NOT_NEGOTIATED: return "payload_not_negotiated";
 	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload_too_large";
 	case ResponseCode::INTER_MESSAGE_TIMEOUT: return "inter_message_timeout";
 	case ResponseCode::SEND_ERROR: return "send_error";
@@ -135,33 +137,43 @@ string queryCompletion(const ResponseCodes& result)
     return responseCodeName(result.responesCode);
 }
 
-static void probeMessageType(ICEA2045DeviceUCM& device, bool dataLink)
+// Return false only for an explicit Unsupported Message Type NAK.
+static bool probeMessageType(ICEA2045DeviceUCM& device, bool dataLink)
 {
 	const char* command = dataLink ? "support_data_link_messages" : "support_intermediate_messages";
 	const char* target = dataLink ? "08 03" : "08 02";
-	logCtaEvent("query_sent", "outbound", command, "pending", target, "", "", "startup");
-	try
+	for (int attempt = 0; attempt < 3; ++attempt)
 	{
-		const auto reply = dataLink ? device.querySuportDataLinkMessages().get()
-			: device.querySuportIntermediateMessages().get();
-		const bool rejected = reply.responesCode == ResponseCode::NAK;
-		string status = responseCodeName(reply.responesCode);
-		if (reply.responesCode == ResponseCode::OK)
-			status = "supported";
-		else if (rejected && reply.nak == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE)
-			status = "unsupported_message_type";
+		logCtaEvent("query_sent", "outbound", command, "pending", target, "", "", "startup");
+		try
+		{
+			const auto reply = dataLink ? device.querySuportDataLinkMessages().get()
+				: device.querySuportIntermediateMessages().get();
+			const bool rejected = reply.responesCode == ResponseCode::NAK;
+			string status = responseCodeName(reply.responesCode);
+			if (reply.responesCode == ResponseCode::OK)
+				status = "supported";
+			else if (rejected && reply.nak == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE)
+				status = "unsupported_message_type";
 
-		const string nak = rejected ? to_string(static_cast<int>(reply.nak)) : "";
-		logCtaEvent("query_completed", "outbound", command, status, target,
-			"", "", "startup", "", "", nak);
-		LOG(INFO) << "Message Type Supported " << target << ": " << status;
+			const string nak = rejected ? to_string(static_cast<int>(reply.nak)) : "";
+			logCtaEvent("query_completed", "outbound", command, status, target,
+				"", "", "startup", "", "", nak);
+			LOG(INFO) << "Message Type Supported " << target << ": " << status;
+			if (reply.responesCode == ResponseCode::NO_ACK_RECEIVED ||
+				reply.responesCode == ResponseCode::TIMEOUT)
+				continue;
+			return !(rejected && reply.nak == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE);
+		}
+		catch (const exception& error)
+		{
+			logCtaEvent("query_exception", "outbound", command, "error", target,
+				error.what(), "", "startup");
+			LOG(WARNING) << "Message Type Supported " << target << ": " << error.what();
+			break;
+		}
 	}
-	catch (const exception& error)
-	{
-		logCtaEvent("query_exception", "outbound", command, "error", target,
-			error.what(), "", "startup");
-		LOG(WARNING) << "Message Type Supported " << target << ": " << error.what();
-	}
+	return true;
 }
 
 ResponseCodes collectTemperatureQuery(shared_ptr<ICEA2045DeviceUCM> dev, bool setpoints,
@@ -524,14 +536,35 @@ int main(int argc, char* argv[])
 		"communication_started", "internal", "cta2045", "started",
 		"", "", "", "controller");
 
-	probeMessageType(*device, true);
-	logCtaEvent("query_sent", "outbound", "query_max_payload", "pending",
-		"", "", "", "startup", "24", "0");
-	const ResponseCodes maxPayloadResult = device->queryMaxPayload().get();
-	logCtaEvent("query_completed", "outbound", "query_max_payload",
-		responseCodeName(maxPayloadResult.responesCode), "", "", "", "startup", "24", "0",
-		maxPayloadResult.responesCode == ResponseCode::NAK
-			? to_string(static_cast<int>(maxPayloadResult.nak)) : "");
+	const bool allowDataLink = probeMessageType(*device, true);
+	if (!allowDataLink)
+	{
+		LOG(WARNING) << "Data Link unsupported. Skipping payload negotiation. Using 2 bytes.";
+		logCtaEvent("payload_fallback", "internal", "query_max_payload",
+			"message_type_unsupported", "2", "", "", "startup");
+	}
+	constexpr int maxAttempts = 3;
+	for (int attempt = 1; allowDataLink && attempt <= maxAttempts; ++attempt)
+	{
+		logCtaEvent("query_sent", "outbound", "query_max_payload", "pending",
+			"", "", "", "startup", "24", "0");
+		const ResponseCodes maxPayloadResult = device->queryMaxPayload().get();
+		logCtaEvent("query_completed", "outbound", "query_max_payload",
+			responseCodeName(maxPayloadResult.responesCode), "", "", "", "startup", "24", "0",
+			maxPayloadResult.responesCode == ResponseCode::NAK
+				? to_string(static_cast<int>(maxPayloadResult.nak)) : "");
+		const auto status = maxPayloadResult.responesCode;
+		if (status == ResponseCode::OK)
+			break;
+		if (attempt < maxAttempts && (status == ResponseCode::TIMEOUT ||
+				status == ResponseCode::NO_ACK_RECEIVED))
+			continue;
+		LOG(WARNING) << "Maximum payload negotiation failed (" << responseCodeName(status)
+			<< ") after " << attempt << " attempt(s). Using 2 bytes. Intermediate DR disabled.";
+		logCtaEvent("payload_fallback", "internal", "query_max_payload",
+			responseCodeName(status), "2", "", "", "startup");
+		break;
+	}
 	probeMessageType(*device, false);
 	const auto nextUtcSync = syncUtcTime(*device, "startup");
 

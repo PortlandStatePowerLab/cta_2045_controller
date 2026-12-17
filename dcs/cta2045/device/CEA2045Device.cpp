@@ -165,14 +165,6 @@ void CEA2045Device::processRequest(cea2045MessageHeader *messageHeader)
 			m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
 			return;
 		}
-		const auto *link = reinterpret_cast<const cea2045DataLink *>(messageHeader);
-		if (link->opCode1 == MAXPAYLOAD_RESP)
-		{
-			const auto code = ConvertEnums::convertMaxPayloadLength(link->opCode2);
-			const unsigned int bytes = ConvertEnums::maxPayloadBytes(code);
-			if (bytes != 0)
-				m_peerMaxPayloadBytes = bytes;
-		}
 		m_processMessage->processDataLinkMessage(m_linkLayer, messageHeader);
 	}
 	else if (messageHeader->isIntermediateMessage())
@@ -201,6 +193,7 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		if (link->opCode1 != MAXPAYLOAD_RESP)
 			return false;
 		const auto code = ConvertEnums::convertMaxPayloadLength(link->opCode2);
+		m_peerMaxPayloadBytes = ConvertEnums::maxPayloadBytes(code);
 		response->setResponseCode(code == MaxPayloadLengthCode::INVALID
 			? ResponseCode::INVALID_RESPONSE : ResponseCode::OK);
 		return true;
@@ -339,6 +332,11 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 			completed = true;
 		}
 	}
+	// Get UTC Time generates a nine-byte reply outside the outbound request queue.
+	else if (header->isIntermediateMessage() && payloadLength == 2 &&
+		buffer.getBuffer()[sizeof(*header)] == GET_UTC_TIME &&
+		buffer.getBuffer()[sizeof(*header) + 1] == 0 && m_peerMaxPayloadBytes < 9)
+		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::REQUEST_NOT_SUPPORTED);
 	else if (pending != nullptr)
 		completed = processResponse(header, pending);
 	else
@@ -395,6 +393,21 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 			m_processMessage->processLinkLayerAckNak(m_linkLayer, header, frameCode);
 			const bool rejected = header->isLinkLayerNak();
 			const auto reason = ConvertEnums::convertLinkLayerNak(header->msgType2);
+			// Only a definitive probe response changes the session's discovery result.
+			if (dynamic_cast<QueryMessageTypeSupported *>(message) &&
+				(!rejected || reason == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE))
+			{
+				auto *probe = reinterpret_cast<cea2045MessageHeader *>(message->getBuffer());
+				const auto support = rejected ? Support::Unsupported : Support::Supported;
+				if (probe->isDataLinkMessage())
+				{
+					m_dataLinkSupport = support;
+					if (rejected)
+						m_peerMaxPayloadBytes = 0;
+				}
+				else if (probe->isIntermediateMessage())
+					m_intermediateSupport = support;
+			}
 			buffer.consume(sizeof(cea2045Link));
 			if (rejected)
 				message->setResponseCodeNak(reason);
@@ -429,13 +442,31 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 	if (request == nullptr)
 		return;
 
+	// A new negotiation invalidates any previous limit, even if the query times out.
+	if (request->getMessageCode() == MessageCode::MAX_PAYLOAD_REQUEST)
+		m_peerMaxPayloadBytes = 0;
+
 	if (request->getNumBytes() >= static_cast<int>(sizeof(cea2045MessageHeader)))
 	{
 		auto *header = reinterpret_cast<cea2045MessageHeader *>(request->getBuffer());
-		if (header->getLength() > MAX_PAYLOAD_BYTES ||
-			(m_peerMaxPayloadBytes != 0 && header->getLength() > m_peerMaxPayloadBytes))
+		if (header->getLength() != 0 &&
+			((header->isDataLinkMessage() && m_dataLinkSupport == Support::Unsupported) ||
+			 (header->isIntermediateMessage() && m_intermediateSupport == Support::Unsupported)))
+		{
+			request->setResponseCode(ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
+			return;
+		}
+		const unsigned int limit = m_peerMaxPayloadBytes ? m_peerMaxPayloadBytes : 2;
+		if (header->getLength() > MAX_PAYLOAD_BYTES || header->getLength() > limit)
 		{
 			request->setResponseCode(ResponseCode::PAYLOAD_TOO_LARGE);
+			return;
+		}
+		// Section 11 requires negotiation even for two-byte Intermediate commands.
+		// Zero-length Message Type Supported probes remain available.
+		if (!m_peerMaxPayloadBytes && header->isIntermediateMessage() && header->getLength())
+		{
+			request->setResponseCode(ResponseCode::PAYLOAD_NOT_NEGOTIATED);
 			return;
 		}
 	}
@@ -535,6 +566,7 @@ bool CEA2045Device::start()
 
 	m_shutdown = false;
 
+	m_dataLinkSupport = m_intermediateSupport = Support::Unknown;
 	m_peerMaxPayloadBytes = 0;
 	m_discardUntilIdle = false;
 	m_recvThread = new thread(&CEA2045Device::recv, this);

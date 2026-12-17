@@ -138,6 +138,9 @@ private:
 
 	bool m_shutdown;
 	bool m_isRunning;
+	enum class Support { Unknown, Supported, Unsupported };
+	Support m_dataLinkSupport = Support::Unknown;
+	Support m_intermediateSupport = Support::Unknown;
 	unsigned int m_peerMaxPayloadBytes = 0;
 	bool m_discardUntilIdle = false;
 

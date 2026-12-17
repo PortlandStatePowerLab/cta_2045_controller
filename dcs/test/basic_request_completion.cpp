@@ -141,8 +141,45 @@ static void checkOutboundReplies()
         "Opcode2 invalid,") != std::string::npos);
 }
 
+static void negotiatePayload(CEA2045DeviceUCM& device, RecordingPort& port)
+{
+    const auto frame = makeFrame(0x08, 0x03, {MAXPAYLOAD_RESP, 0x05});
+    port.replyOnSend = {0x06, 0x00};
+    port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+    auto result = device.queryMaxPayload();
+    device.processNextRequest();
+    assert(result.get().responesCode == ResponseCode::OK);
+    port.sent.clear();
+}
+
 static void checkPayloadLimits()
 {
+    RecordingPort port({}, false);
+    LinkLayerCommImpl transport(&port);
+    ProcessMessageMock mock;
+    CEA2045DeviceUCM peer(&transport, &mock);
+    const auto checkRestricted = [&]() {
+        port.sent.clear();
+        auto info = peer.intermediateGetDeviceInformation();
+        peer.processNextRequest();
+        assert(info.get().responesCode == ResponseCode::PAYLOAD_NOT_NEGOTIATED);
+        auto offset = peer.intermediateGetTemperatureOffset(SHED);
+        peer.processNextRequest();
+        assert(offset.get().responesCode == ResponseCode::PAYLOAD_TOO_LARGE);
+        assert(port.sent.empty());
+    };
+    checkRestricted();
+    for (const auto& reply : std::vector<Bytes>{{0x15, 0x06}, {}, {0x06, 0x00}})
+    {
+        negotiatePayload(peer, port);
+        port.replyOnSend = reply;
+        auto result = peer.queryMaxPayload();
+        peer.processNextRequest();
+        assert(result.get().responesCode == (reply.empty() ? ResponseCode::NO_ACK_RECEIVED :
+            reply.front() == 0x15 ? ResponseCode::NAK : ResponseCode::TIMEOUT));
+        checkRestricted();
+    }
+
     const std::vector<Bytes> unsupportedType{{0x15, 0x06}};
     const std::vector<Bytes> invalidLength{{0x15, 0x02}};
     assert(receive(makeFrame(0x09, 0x05, Bytes(MAX_PAYLOAD_BYTES))) == unsupportedType);
@@ -159,6 +196,7 @@ static void checkPayloadLimits()
         return result.get().responesCode;
     };
     assert(query(static_cast<unsigned char>(MaxPayloadLengthCode::LENGTH2)) == ResponseCode::OK);
+    assert(query(0x05) == ResponseCode::OK);
     assert(query(0xff) == ResponseCode::INVALID_RESPONSE);
     auto oversized = device.intermediateGetTemperatureOffset(SHED);
     device.processNextRequest();
@@ -195,6 +233,11 @@ static void checkIntermediatePayloads()
     PayloadReceiver receiver;
     ProcessMessageUCM processor(&receiver);
     CEA2045DeviceUCM device(&link, &processor);
+    auto limit = makeFrame(0x08, 0x03, {MAXPAYLOAD_RESP, 0x05});
+    link.bufferResponse(limit.data(), limit.size(), false);
+    auto negotiation = device.queryMaxPayload();
+    device.processNextRequest();
+    assert(negotiation.get().responesCode == ResponseCode::OK);
     const auto exchangeReply = [&](const Bytes& payload, bool commodity = true) {
         auto frame = makeFrame(0x08, 0x02, payload);
         link.bufferResponse(frame.data(), frame.size(), false);
@@ -209,7 +252,7 @@ static void checkIntermediatePayloads()
     partialRecord[1] = 0x80;
     assert(exchangeReply(partialRecord).responesCode == ResponseCode::INVALID_RESPONSE);
     assert(receiver.commodityReplies == 0);
-    assert(link.sendLinkLayerAckCount == 2);
+    assert(link.sendLinkLayerAckCount == 3); // Negotiation and both malformed replies.
     assert(link.sendLinkLayerNakCount == 0);
 
     auto error = exchangeReply({0x06, 0x80, 1});
@@ -443,6 +486,7 @@ static void checkCapabilityBitmap()
     UCMImpl ucm;
     ProcessMessageUCM processor(&ucm);
     CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
     const auto queueReplies = [&](std::initializer_list<Bytes> replies) {
         port.sent.clear();
         port.replyOnSend = {0x06, 0x00};
@@ -541,6 +585,11 @@ static void checkUtcTime()
     CEA2045DeviceUCM device(&link, &processor);
     ReceiveBuffer buffer(64);
     device.recvOne(buffer);
+    const std::vector<Bytes> restricted{{0x15, 0x07}};
+    assert(port.sent == restricted);
+    negotiatePayload(device, port);
+    port.incoming = request;
+    device.recvOne(buffer);
     const Bytes linkAck{0x06, 0x00};
     const std::vector<Bytes> success{
         linkAck, makeFrame(0x08, 0x02, {0x02, 0x80, 0x00, 0x32, 0xb3, 0x1b, 0x82, 0xe0, 0x00})
@@ -564,6 +613,7 @@ static void checkSetUtcTime()
     UCMImpl ucm;
     ProcessMessageUCM processor(&ucm);
     CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
     const auto setTime = [&](std::initializer_list<Bytes> replies) {
         port.sent.clear();
         port.replyOnSend = {0x06, 0x00};
@@ -605,6 +655,7 @@ static void checkSetTemperatureOffset()
     UCMImpl ucm;
     ProcessMessageUCM processor(&ucm);
     CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
     const auto queueReplies = [&](std::initializer_list<Bytes> replies) {
         port.sent.clear();
         port.replyOnSend = {0x06, 0x00};
@@ -654,6 +705,7 @@ static void checkAutonomousCycling()
     UCMImpl ucm;
     ProcessMessageUCM processor(&ucm);
     CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
     const auto queueReplies = [&](std::initializer_list<Bytes> replies) {
         port.sent.clear();
         port.replyOnSend = {0x06, 0x00};
@@ -699,6 +751,57 @@ static void checkAutonomousCycling()
     device.processNextRequest();
     assert(port.sent.front() == makeFrame(0x08, 0x02, delayedStop));
     assert(delayed.get().responesCode == ResponseCode::OK);
+}
+
+static void checkDiscoveryPolicy()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    ProcessMessageMock processor;
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto probe = [&](bool dataLink, Bytes reply) {
+        port.replyOnSend = reply;
+        auto pending = dataLink ? device.querySuportDataLinkMessages()
+                                : device.querySuportIntermediateMessages();
+        device.processNextRequest();
+        return pending.get().responesCode;
+    };
+    const auto checkInfo = [&](ResponseCode expected) {
+        port.sent.clear();
+        auto info = device.intermediateGetDeviceInformation();
+        device.processNextRequest();
+        assert(info.get().responesCode == expected);
+        // An allowed request reaches the silent port and waits for its link ACK.
+        assert(port.sent.size() == (expected == ResponseCode::NO_ACK_RECEIVED ? 1u : 0u));
+    };
+
+    assert(probe(true, {}) == ResponseCode::NO_ACK_RECEIVED);
+    negotiatePayload(device, port);
+    assert(probe(false, {}) == ResponseCode::NO_ACK_RECEIVED);
+    checkInfo(ResponseCode::NO_ACK_RECEIVED);
+    assert(probe(false, {0x15, 0x07}) == ResponseCode::NAK);
+    checkInfo(ResponseCode::NO_ACK_RECEIVED);
+    assert(probe(false, {0x15, 0x06}) == ResponseCode::NAK);
+    checkInfo(ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
+    assert(probe(false, {0x15, 0x03}) == ResponseCode::NAK);
+    checkInfo(ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
+    assert(probe(false, {0x06, 0}) == ResponseCode::OK);
+    checkInfo(ResponseCode::NO_ACK_RECEIVED);
+
+    assert(probe(true, {0x15, 0x06}) == ResponseCode::NAK);
+    checkInfo(ResponseCode::PAYLOAD_NOT_NEGOTIATED);
+    auto query = device.queryMaxPayload();
+    device.processNextRequest();
+    assert(query.get().responesCode == ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
+    assert(port.sent.empty());
+    auto basic = device.basicShed(0);
+    device.processNextRequest();
+    assert(basic.get().responesCode == ResponseCode::NO_ACK_RECEIVED);
+    assert(port.sent.size() == 1);
+    assert(probe(true, {0x06, 0}) == ResponseCode::OK);
+    checkInfo(ResponseCode::PAYLOAD_NOT_NEGOTIATED);
+    negotiatePayload(device, port);
+    checkInfo(ResponseCode::NO_ACK_RECEIVED);
 }
 
 static void checkMessageTypeProbes()
@@ -774,4 +877,5 @@ int main()
     checkSetTemperatureOffset();
     checkAutonomousCycling();
     checkMessageTypeProbes();
+    checkDiscoveryPolicy();
 }
