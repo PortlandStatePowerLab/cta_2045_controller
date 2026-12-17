@@ -120,6 +120,7 @@ public:
 	IProcessMessage() {};
 	virtual ~IProcessMessage() {};
 
+	virtual void processAmbiguousLoadUpStatus(const unsigned char*) {}
 	virtual void processLinkLayerAckNak(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message, MessageCode messageCode) = 0;
 
 	virtual void processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;

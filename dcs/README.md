@@ -157,3 +157,37 @@ fields are omitted. To retain the previous diagnostic columns locally, set
 exists; this file must not be published. The conformance runner supplies both
 paths and the anonymous equipment ID. Rebuild the controller to use this schema.
 Raw message logs are separate from this CSV filtering.
+
+### Serial frame recording
+
+Reconfigure CMake and rebuild the controller to include the new library source.
+The controller writes `cta_serial_frames.csv` beside `CTA_EVENT_LOG_PATH`
+(default `logs/cta_serial_frames.csv`). Set `CTA_SERIAL_FRAME_LOG_PATH` to
+override the filename. Use a fresh test directory for each run. Existing files
+are appended to and sequence numbers restart at 1 when the controller starts.
+
+The sequence follows controller processing order. TX timestamps follow the
+serial write and RX timestamps mark frame recognition or discard. Multiple
+frames can arrive in one read. Timestamps use the same local time and UTC
+offset as the event log. Configure the station for Pacific time.
+
+- `frame_hex` contains the entire observed frame. `payload_hex` excludes the
+  four-byte header and checksum. Hexadecimal bytes are separated by spaces.
+  Lengths and sequence numbers are decimal. Blank fields are unavailable.
+- Link ACKs and NAKs occupy two bytes and have no checksum. For complete
+  packets, checksum validation uses the original bytes before redaction.
+- `short_write` and `write_error` show the bytes accepted by the serial port
+  and the requested length. A successful write does not confirm delivery.
+- `bad_checksum`, `invalid_length`, `incomplete` and `discarded` record receive
+  errors. Recovery rows may contain a chunk of data with no reliable boundary.
+- Device-information replies retain the opcodes and status. The remaining
+  payload bytes are masked as `XX` in both hex fields. Recovery fragments
+  following a possible oversized device-information reply are also masked.
+  Treat unrecognized traffic as potentially sensitive before sharing.
+
+The recording thread flushes each row and drains on normal shutdown.
+An abrupt exit can lose queued records. File errors or queue exhaustion are
+reported on standard error and stop frame recording while control continues.
+Check the controller log for recording errors before relying on a trace.
+The existing event, commodity, device information and selected raw payload
+files remain separate.

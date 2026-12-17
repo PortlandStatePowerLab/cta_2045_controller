@@ -433,7 +433,9 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 					(cea2045IntermediateResponse *)message;
 				m_ucm->processSetAdvancedLoadUpResponse(response);
 			}
-			else if (length >= 8)
+			// Section 11.6.2: optional four-byte fields must be complete.
+			else if (length == 8 || length == 9 || length == 13 ||
+				length == 17 || length == 18 || length == 19)
 			{
 				cea2045GetAdvancedLoadUpResponse *response =
 					(cea2045GetAdvancedLoadUpResponse *)message;

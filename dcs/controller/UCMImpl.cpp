@@ -570,10 +570,10 @@ void UCMImpl::processDeviceInfoResponse(cea2045::cea2045DeviceInfoResponse* mess
     if (privatePath != NULL && privatePath[0] != '\0')
     {
         ofstream diagnostic(privatePath, ios_base::out | ios_base::trunc);
-        if (diagnostic.is_open())
-            diagnostic << out.str();
-        else
-            LOG(ERROR) << "failed to open private device information CSV";
+        diagnostic << out.str();
+        diagnostic.flush();
+        if (!diagnostic)
+            LOG(ERROR) << "failed to save private device information CSV";
     }
 
     lock_guard<mutex> guard(m_startupInfoMutex);
@@ -714,7 +714,9 @@ void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* messag
 		else
 			out << ",,";
 	}
-	m_commodityRowPending = true;
+	out.flush();
+	m_commodityRowPending = out.good();
+	if (!out) LOG(ERROR) << "failed to write CSV log: " << csvLogPath;
 }
 
 //======================================================================================
@@ -812,6 +814,17 @@ void UCMImpl::processSetAdvancedLoadUpResponse(
 
 //======================================================================================
 
+void UCMImpl::processAmbiguousLoadUpStatus(const unsigned char* payload)
+{
+	const auto code = payload[2];
+	logCtaRawMessage("inbound", "advanced_load_up_status", payload, 3);
+	LOG(WARNING) << "Status-only Advanced Load Up reply during GET. Waiting for readback.";
+	logCtaEvent("advanced_load_up_readback", "inbound", "get_advanced_load_up",
+		"status_only", "payload_length=3;readback_status=missing_required_fields",
+		"possible_delayed_set_reply", "", "device_response", "12", "128",
+		"", "", "", "", to_string(static_cast<int>(code)), intermediateResponseCodeName(code));
+}
+
 void UCMImpl::processGetAdvancedLoadUpResponse(
 		cea2045::cea2045GetAdvancedLoadUpResponse *message,
 		unsigned short payloadLength)
@@ -826,6 +839,10 @@ void UCMImpl::processGetAdvancedLoadUpResponse(
 		: (efficiency <= 10 ? "defined" : "reserved");
 	const unsigned char responseCode = message->responseCode;
 	const char* responseName = intermediateResponseCodeName(responseCode);
+	const bool inactive = message->getEventDuration() == 0 && message->getValue() == 0
+		&& message->units == 0xFF;
+	const char* activity = responseCode != 0 ? "unknown" : inactive ? "inactive"
+		: message->getValue() != 0 && message->units != 0xFF ? "active" : "unknown";
 	const string details =
 		"duration_minutes=" + to_string(message->getEventDuration())
 		+ ";value=" + to_string(message->getValue())
@@ -834,6 +851,7 @@ void UCMImpl::processGetAdvancedLoadUpResponse(
 			? to_string(static_cast<unsigned int>(efficiency))
 			: "not_reported")
 		+ ";efficiency_status=" + efficiencyStatus
+		+ ";activity_state=" + activity
 		+ ";payload_length=" + to_string(payloadLength);
 	LOG(INFO) << "advanced load up readback: " << details;
 	logCtaEvent(
@@ -951,6 +969,8 @@ void UCMImpl::processOperationalStateReceived(cea2045::cea2045Basic *message)
 		else
 		{
 			out << ',' << static_cast<int>(message->opCode2) << '\n';
+			out.flush();
+			if (!out) LOG(ERROR) << "failed to write CSV log: " << csvLogPath;
 			m_commodityRowPending = false;
 		}
 	}
@@ -1143,6 +1163,8 @@ void UCMImpl::savePublicDeviceInfo()
     out << m_publicDeviceInfo.substr(0, split)
         << ",setpoint_status,setpoint_device_type,setpoint_units,setpoint1_raw,setpoint2_raw\n"
         << m_publicDeviceInfo.substr(split + 1) << m_startupSetpoints << '\n';
+    out.flush();
+    if (!out) LOG(ERROR) << "failed to write device information";
 }
 
 void UCMImpl::captureStartupSetpoints(unsigned char code, unsigned short deviceType,

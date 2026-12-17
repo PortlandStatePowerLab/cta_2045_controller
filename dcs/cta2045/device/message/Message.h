@@ -142,6 +142,7 @@ class Message
 private:
 	std::promise<ResponseCodes> m_promise;
 	MessageCode m_messageCode;
+	int m_ambiguousStatus = -1;
 
 public:
 	Message(MessageCode messageCode);
@@ -155,6 +156,13 @@ public:
 			bool hasIntermediateResponseCode = false,
 			unsigned char intermediateResponseCode = 0,
 			unsigned char applicationNakReason = 0);
+	// A status-only reply may belong to an earlier SET. Keep an error over a later ACK.
+	void rememberAmbiguousStatus(unsigned char code)
+	{
+		if (m_ambiguousStatus <= 0)
+			m_ambiguousStatus = code;
+	}
+	int ambiguousStatus() const { return m_ambiguousStatus; }
 	void setResponseCodeNak(LinkLayerNakCode nak);
 
 	std::future<ResponseCodes> getFuture();

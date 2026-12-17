@@ -1,4 +1,6 @@
 #include <cassert>
+#include <algorithm>
+#include <cta2045/linklayer/SerialFrameLog.h>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -753,6 +755,76 @@ static void checkAutonomousCycling()
     assert(delayed.get().responesCode == ResponseCode::OK);
 }
 
+static void checkAdvancedLoadUp()
+{
+    setenv("CTA_EVENT_LOG_PATH", "load_up_events.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
+    const Bytes ack{0x06, 0};
+    const Bytes success{0x0C, 0x80, 0};
+    const Bytes error{0x0C, 0x80, 2};
+    const Bytes active{0x0C, 0x80, 0, 0, 60, 0, 5, 2};
+    const Bytes inactive{0x0C, 0x80, 0, 0, 0, 0, 0, 0xFF};
+    const Bytes temperature{0x03, 0x84, 1};
+    const auto exchangeFrames = [&](std::future<ResponseCodes> result, std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = ack;
+        for (const auto& payload : replies)
+        {
+            auto frame = makeFrame(0x08, 0x02, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        device.processNextRequest();
+        assert(port.sent.size() == 1 + replies.size());
+        for (size_t i = 1; i < port.sent.size(); ++i)
+            assert(port.sent[i] == ack);
+        return result.get();
+    };
+    const auto get = [&](std::initializer_list<Bytes> replies) {
+        auto result = exchangeFrames(device.intermediateGetAdvancedLoadUp(), replies);
+        assert(port.sent.front() == makeFrame(0x08, 0x02, {0x0C, 0}));
+        return result;
+    };
+    for (const auto& status : {success, error})
+    {
+        auto missing = get({status});
+        assert(missing.responesCode == ResponseCode::INVALID_RESPONSE);
+        assert(missing.hasIntermediateResponseCode && missing.intermediateResponseCode == status[2]);
+        auto recovered = get({temperature, status, inactive});
+        assert(recovered.responesCode == ResponseCode::OK && recovered.intermediateResponseCode == 0);
+        auto set = exchangeFrames(device.intermediateSetAdvancedLoadUp(60, 5, 2),
+                                  {active, temperature, status});
+        assert(set.responesCode == ResponseCode::OK && set.hasIntermediateResponseCode);
+        assert(set.intermediateResponseCode == status[2]);
+    }
+    assert(get({temperature}).responesCode == ResponseCode::TIMEOUT);
+    assert(exchangeFrames(device.intermediateSetAdvancedLoadUp(60, 5, 2), {active}).responesCode
+           == ResponseCode::TIMEOUT);
+    auto other = exchangeFrames(device.intermediateGetPresentTemperature(), {active, success, temperature});
+    assert(other.responesCode == ResponseCode::OK && other.intermediateResponseCode == 1);
+    for (size_t length = 2; length <= 20; ++length)
+    {
+        if (length == 3)
+            continue;
+        Bytes payload = active;
+        payload.resize(length);
+        bool valid = length == 8 || length == 9 || length == 13 || (length >= 17 && length <= 19);
+        assert(get({payload}).responesCode == (valid ? ResponseCode::OK : ResponseCode::INVALID_RESPONSE));
+    }
+    std::ifstream file("load_up_events.csv");
+    std::ostringstream contents;
+    contents << file.rdbuf();
+    const auto events = contents.str();
+    assert(events.find("activity_state=inactive") != std::string::npos);
+    assert(events.find("activity_state=active") != std::string::npos);
+    assert(events.find("readback_status=missing_required_fields") != std::string::npos);
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
 static void checkDiscoveryPolicy()
 {
     RecordingPort port({}, false);
@@ -851,6 +923,51 @@ static void checkMessageTypeProbes()
     assert(receive(makeFrame(0x08, 0x04, {})) == unsupported);
 }
 
+static void checkFrameLog()
+{
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+    setenv("CTA_SERIAL_FRAME_LOG_PATH", "missing_directory/frames.csv", 1);
+    assert(!SerialFrameLog::start());
+    unsetenv("CTA_SERIAL_FRAME_LOG_PATH");
+    assert(SerialFrameLog::start());
+    checkSerialFrameRecovery();
+    checkMessageTypeProbes();
+    receive(makeFrame(8, 1, {CUST_OVERRIDE, 1}), true);
+    Bytes info(53, 0xBC);
+    info[0] = 1;
+    info[1] = 0x81;
+    info[2] = 0;
+    const auto frame = makeFrame(8, 2, info);
+    SerialFrameLog::received(frame.data(), frame.size());
+    SerialFrameLog::received(frame.data(), 40, "incomplete");
+    SerialFrameLog::transmitted(frame.data(), frame.size(), -1);
+    const Bytes damaged{8, 2, 0x10, 1};
+    SerialFrameLog::received(damaged.data(), damaged.size(), "invalid_length");
+    const Bytes nak{0x15, 2};
+    SerialFrameLog::transmitted(nak.data(), 2, 2);
+    SerialFrameLog::received(frame.data() + 7, 20, "discarded");
+    SerialFrameLog::stop();
+
+    std::ifstream input("cta_serial_frames.csv");
+    std::string line;
+    assert(std::getline(input, line) && line.find("sequence_number") != std::string::npos);
+    unsigned sequence = 0;
+    std::string rows;
+    while (std::getline(input, line)) {
+        assert(std::count(line.begin(), line.end(), ',') == 16);
+        const auto start = line.find(',') + 1;
+        assert(std::stoul(line.substr(start)) == ++sequence);
+        rows += line + "\n";
+    }
+    for (const char* token : {",RX,ack,", ",TX,ack,", ",RX,nak,", ",TX,nak,",
+        ",TX,data_link,08,03,0,", ",08 03 00 00 76 D3,complete,6,false",
+        ",false,8,", ",bad_checksum,", ",invalid_length,", ",discarded,",
+        ",3,08 01 00,incomplete,", ",short_write,8,", ",write_error,59,",
+        "01 81 00 XX XX", ",incomplete,,true", ",discarded,,true"})
+        assert(rows.find(token) != std::string::npos);
+    assert(rows.find("BC BC") == std::string::npos);
+}
+
 int main()
 {
     checkChecksumAlignment();
@@ -868,7 +985,7 @@ int main()
     checkOutboundReplies();
     checkPayloadLimits();
     checkIntermediatePayloads();
-    checkSerialFrameRecovery();
+    checkFrameLog();
     checkPowerLevelRequest();
     checkRelativePrices();
     checkCapabilityBitmap();
@@ -876,6 +993,6 @@ int main()
     checkSetUtcTime();
     checkSetTemperatureOffset();
     checkAutonomousCycling();
-    checkMessageTypeProbes();
     checkDiscoveryPolicy();
+    checkAdvancedLoadUp();
 }

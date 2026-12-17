@@ -117,8 +117,10 @@ void logCtaEvent(
     }
 
     std::ofstream output(path, std::ios_base::out | std::ios_base::app);
-    if (!output.is_open())
+    if (!output.is_open()) {
+        std::cerr << "Cannot open CTA log: " << path << '\n';
         return;
+    }
     if (needsHeader)
         output << "timestamp_pacific,event_id,event,direction,command,result,"
                   "argument,source,opcode1,opcode2,nak_code,nak_reason,"
@@ -155,4 +157,5 @@ void logCtaEvent(
            << csvEscape(raw.setpoint1Raw) << ','
            << csvEscape(raw.setpoint2Raw) << '\n';
     output.flush();
+    if (!output) std::cerr << "Cannot write CTA log: " << path << '\n';
 }

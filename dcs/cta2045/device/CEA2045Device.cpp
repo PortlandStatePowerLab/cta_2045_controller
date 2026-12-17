@@ -102,6 +102,7 @@
  */
 
 #include "CEA2045Device.h"
+#include "../linklayer/SerialFrameLog.h"
 #include "message/RelativePriceGroup.h"
 
 using namespace std;
@@ -217,6 +218,23 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
 	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
 	const auto requestCode = response->getMessageCode();
+	const bool loadUpReply = intermediateOpcode ==
+		static_cast<unsigned int>(IntermediateTypeCode::ADVANCED_LOAD_UP_RESPONSE);
+	const bool getLoadUp = requestCode == MessageCode::GET_ADVANCED_LOAD_UP_REQUEST;
+	const bool setLoadUp = requestCode == MessageCode::ADVANCED_LOAD_UP_REQUEST;
+	if (loadUpReply != (getLoadUp || setLoadUp) || (setLoadUp && length != 3))
+	{
+		processRequest(messageHeader);
+		return false;
+	}
+	if (getLoadUp && length == 3)
+	{
+		// Both operations use 0C 80. A delayed SET status cannot verify a GET.
+		m_linkLayer->sendLinkLayerAck();
+		response->rememberAmbiguousStatus(payload[2]);
+		m_processMessage->processAmbiguousLoadUpStatus(payload);
+		return false;
+	}
 	const unsigned int expectedCyclingReply = requestCode == MessageCode::START_CYCLING_REQUEST
 		? startCyclingReply : requestCode == MessageCode::TERMINATE_CYCLING_REQUEST
 			? terminateCyclingReply : 0;
@@ -295,6 +313,7 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 
 	if (header->isLinkLayerAckNak())
 	{
+		SerialFrameLog::received(buffer.getBuffer(), sizeof(cea2045Link));
 		m_processMessage->processLinkLayerAckNak(m_linkLayer, header, MessageCode::NONE);
 		buffer.consume(sizeof(cea2045Link));
 		return FrameResult::Processed;
@@ -306,6 +325,7 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	const auto payloadLength = header->getLength();
 	if (payloadLength > MAX_PAYLOAD_BYTES)
 	{
+		SerialFrameLog::received(buffer.getBuffer(), buffer.getNumBytes(), "invalid_length");
 		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::INVALID_LENGTH);
 		// There is no start marker to locate the next frame inside this data.
 		buffer.reset();
@@ -323,7 +343,9 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 		return FrameResult::Incomplete;
 
 	bool completed = false;
-	if (!Checksum::validate(buffer.getBuffer(), frameSize))
+	const bool validChecksum = Checksum::validate(buffer.getBuffer(), frameSize);
+	SerialFrameLog::received(buffer.getBuffer(), frameSize, validChecksum ? "complete" : "bad_checksum");
+	if (!validChecksum)
 	{
 		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::CHECKSUM_ERROR);
 		if (pending != nullptr)
@@ -367,11 +389,16 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 
 	if (buffer.getNumBytes() > 0)
 	{
+		SerialFrameLog::received(buffer.getBuffer(), buffer.getNumBytes(), "incomplete");
 		m_processMessage->processIncompleteMessage(m_linkLayer, buffer.getBuffer(),
 			buffer.getNumBytes());
 		buffer.reset();
 	}
-	message->setResponseCode(ResponseCode::TIMEOUT);
+	const int status = message->ambiguousStatus();
+	if (status >= 0)
+		message->setResponseCode(ResponseCode::INVALID_RESPONSE, true, static_cast<unsigned char>(status));
+	else
+		message->setResponseCode(ResponseCode::TIMEOUT);
 	return false;
 }
 
@@ -390,6 +417,7 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 		{
 			if (ackReceived != nullptr)
 				*ackReceived = std::chrono::steady_clock::now();
+			SerialFrameLog::received(buffer.getBuffer(), sizeof(cea2045Link));
 			m_processMessage->processLinkLayerAckNak(m_linkLayer, header, frameCode);
 			const bool rejected = header->isLinkLayerNak();
 			const auto reason = ConvertEnums::convertLinkLayerNak(header->msgType2);
@@ -434,6 +462,7 @@ void CEA2045Device::processNextRequest()
 	while (processReceiveBuffer(buffer) == FrameResult::Processed)
 	{
 	}
+	SerialFrameLog::received(buffer.getBuffer(), buffer.getNumBytes(), "incomplete");
 }
 
 void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
@@ -516,6 +545,7 @@ void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 	if (m_discardUntilIdle)
 	{
 		const auto bytesRead = m_linkLayer->recv(receiveBuffer, receivePollMs);
+		SerialFrameLog::received(receiveBuffer.getBuffer(), receiveBuffer.getNumBytes(), "discarded");
 		receiveBuffer.reset();
 		if (bytesRead == 0)
 			m_discardUntilIdle = false;
@@ -537,6 +567,7 @@ void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 
 	if (receiveBuffer.getNumBytes() > 0 && m_receiveTimer.getElapsedMS() >= m_receiveTimeoutMS)
 	{
+		SerialFrameLog::received(receiveBuffer.getBuffer(), receiveBuffer.getNumBytes(), "incomplete");
 		m_processMessage->processIncompleteMessage(m_linkLayer, receiveBuffer.getBuffer(),
 			receiveBuffer.getNumBytes());
 		receiveBuffer.reset();
@@ -553,6 +584,7 @@ void CEA2045Device::recv()
 	{
 		recvOne(receiveBuffer);
 	}
+	SerialFrameLog::received(receiveBuffer.getBuffer(), receiveBuffer.getNumBytes(), "incomplete");
 }
 
 //======================================================================================

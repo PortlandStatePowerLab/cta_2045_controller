@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <mutex>
+#include <iostream>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -77,8 +78,10 @@ void logCtaRawMessage(
     existing.close();
 
     std::ofstream output(path, std::ios_base::out | std::ios_base::app);
-    if (!output.is_open())
+    if (!output.is_open()) {
+        std::cerr << "Cannot open CTA log: " << path << '\n';
         return;
+    }
     if (needsHeader)
         output << "timestamp_pacific,direction,message,payload_length,payload_hex\n";
 
@@ -88,4 +91,5 @@ void logCtaRawMessage(
            << payloadLength << ','
            << bytesToHex(payload, payloadLength) << '\n';
     output.flush();
+    if (!output) std::cerr << "Cannot write CTA log: " << path << '\n';
 }

@@ -102,6 +102,7 @@
  */
 
 #include "LinkLayerCommImpl.h"
+#include "SerialFrameLog.h"
 
 #include "../message/CEA2045Message.h"
 
@@ -124,7 +125,9 @@ LinkLayerCommImpl::~LinkLayerCommImpl()
 
 int LinkLayerCommImpl::send(const unsigned char* buffer, int length)
 {
-	return m_communicationPort->send(buffer, length);
+	const int written = m_communicationPort->send(buffer, length);
+	SerialFrameLog::transmitted(buffer, length, written);
+	return written;
 }
 
 //======================================================================================

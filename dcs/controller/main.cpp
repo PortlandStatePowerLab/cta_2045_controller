@@ -39,6 +39,7 @@ using namespace cea2045;
 INITIALIZE_EASYLOGGINGPP
 
 #include <cta2045/util/MSTimer.h>
+#include <cta2045/linklayer/SerialFrameLog.h>
 
 bool perform_command(char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
 void commodity_service_loop(
@@ -61,14 +62,13 @@ void performAdvancedLoadUpReadback(
 	string readbackResult = responseCodeName(readback.responesCode);
 	string readbackCode;
 	string readbackName;
-	if (readback.responesCode == ResponseCode::OK
-			&& readback.hasIntermediateResponseCode)
+	if (readback.hasIntermediateResponseCode)
 	{
 		readbackCode = to_string(
 			static_cast<int>(readback.intermediateResponseCode));
 		readbackName = intermediateResponseCodeName(
 			readback.intermediateResponseCode);
-		if (readback.intermediateResponseCode != 0x00)
+		if (readback.responesCode == ResponseCode::OK && readback.intermediateResponseCode != 0x00)
 			readbackResult = readbackName;
 	}
 	logCtaEvent(
@@ -502,6 +502,7 @@ int main(int argc, char* argv[])
 		}
 	}
 
+	SerialFrameLog::start();
 	CEA2045SerialPort sp("/dev/ttyUSB0");
 	UCMImpl ucm;
 	logCtaEvent(
@@ -958,6 +959,7 @@ int main(int argc, char* argv[])
 	if (automaticOutsideComm && !reportedDisconnected)
 		reportOutsideCommunication(*device, OutsideCommuncatonStatusCode::No, "shutdown");
 	device->shutDown();
+	SerialFrameLog::stop();
 	logCtaEvent(
 		"controller_stopped", "internal", "controller", "stopped",
 		"", "", "", "controller");

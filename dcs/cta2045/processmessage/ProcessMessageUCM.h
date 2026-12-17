@@ -125,6 +125,10 @@ public:
 	virtual void processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
 
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
+	void processAmbiguousLoadUpStatus(const unsigned char* payload) override
+	{
+		m_ucm->processAmbiguousLoadUpStatus(payload);
+	}
 	virtual bool processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
 
 	virtual void processDataLinkMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);

@@ -58,6 +58,7 @@ public:
 	virtual void processGetSetpointsResponse(cea2045::cea2045GetSetpointsResponse2 *message);
 	void processStartCyclingResponse(cea2045::cea2045IntermediateResponse *message) override;
 	void processTerminateCyclingResponse(cea2045::cea2045IntermediateResponse *message) override;
+	void processAmbiguousLoadUpStatus(const unsigned char* payload) override;
 	virtual void processSetAdvancedLoadUpResponse(cea2045::cea2045IntermediateResponse *message);
 	virtual void processGetAdvancedLoadUpResponse(
 		cea2045::cea2045GetAdvancedLoadUpResponse *message,
