@@ -25,6 +25,7 @@ def exercise(proc, port):
     serial = bytearray()
     console = bytearray()
     probes = prompts = 0
+    corrupt = [1, 3]
     inbound_ack = outbound = False
     deadline = time.monotonic() + 40
     while proc.poll() is None:
@@ -50,6 +51,9 @@ def exercise(proc, port):
                 os.write(port, b"\x06\x00" + basic(3, 26))
             else:
                 if frame[:4] == b"\x08\x03\x00\x00":
+                    if corrupt:
+                        os.write(port, bytes([21, corrupt.pop(0)]))
+                        continue
                     probes += 1
                 # Simulate a Basic-only SGD during each discovery.
                 os.write(port, b"\x15\x06")
@@ -70,10 +74,11 @@ def exercise(proc, port):
     assert proc.returncode == 0 and inbound_ack and outbound and prompts == 3, console[-500:]
 
 
-def exercise_rediscovery(proc, port):
-    """Keep the SGD offline until the first operational-state poll."""
+def exercise_discovery(proc, port, late):
+    """Simulate a late SGD or one corrupted startup Device Information request."""
     serial = bytearray()
-    online = False
+    online = not late
+    offline = []
     seen = []
     deadline = time.monotonic() + 45
     while proc.poll() is None:
@@ -98,6 +103,7 @@ def exercise_rediscovery(proc, port):
             if kind == 1 and payload[0] == 18:
                 online = True
             if not online:
+                offline.append((kind, payload))
                 continue
             seen.append((kind, payload[:2]))
             reply = b""
@@ -109,6 +115,9 @@ def exercise_rediscovery(proc, port):
                 reply = packet(3, bytes([25, 5]))
             elif kind == 2 and payload:
                 if payload == bytes([1, 1]):
+                    if not late and seen.count((2, payload)) == 1:
+                        os.write(port, bytes([21, 3]))
+                        continue
                     reply = packet(2, bytes([1, 129]) + bytes(14))
                 else:
                     reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
@@ -117,7 +126,11 @@ def exercise_rediscovery(proc, port):
                 proc.stdin.write(b"q\n")
                 proc.stdin.flush()
     assert proc.returncode == 0
-    for expected in [(3, b""), (3, bytes([24, 0])), (2, b""), (2, bytes([1, 1]))]:
+    if late:
+        assert offline == ([(3, b"")] * 4 + [(3, bytes([24, 0]))] * 4 +
+                           [(2, b"")] * 4), offline
+    assert seen.count((2, bytes([1, 1]))) == (1 if late else 2), seen
+    for expected in [(3, b""), (3, bytes([24, 0])), (2, b""), (2, bytes([2, 0]))]:
         assert seen.count(expected) == 1, seen
 
 
@@ -145,21 +158,34 @@ def main():
             finally:
                 if proc.poll() is None:
                     proc.kill()
-        assert (work / "events.csv").read_text().count(",session_reset,") == 2
+        startup = (work / "events.csv").read_text()
+        assert startup.count(",session_reset,") == 2
+        assert startup.count(",discovery_retry,") == 2
         assert (work / "events.csv").read_text().count(",communication_summary,") == 3
         schedule = work / "schedule.csv"
         original = "time,command,argument,event_id,value,units,efficiency\n4102444800,s,1,future,,,\n"
         schedule.write_text(original)
-        env["CTA_EVENT_LOG_PATH"] = str(work / "late.csv")
-        with subprocess.Popen([work / "controller", "--schedule", "--outside-comm=manual",
-                               "--simple-time-sync=manual"], cwd=work, env=env, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-            try:
-                exercise_rediscovery(proc, master)
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
+        for late in (False, True):
+            path = work / ("late.csv" if late else "information.csv")
+            env["CTA_EVENT_LOG_PATH"] = str(path)
+            with subprocess.Popen([work / "controller", "--schedule", "--outside-comm=manual",
+                                   "--simple-time-sync=manual"], cwd=work, env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+                try:
+                    exercise_discovery(proc, master, late)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            assert schedule.read_text() == original
+            if not late:
+                assert path.read_text().count(",discovery_retry,internal,device_information,") == 1
+                print("PASS: Device Information retry without UTC replay")
         events = (work / "late.csv").read_text()
+        retries = [line for line in events.splitlines() if ",discovery_retry," in line]
+        assert len(retries) == 9, retries
+        for line in retries:
+            delay = int(line.split("delay_ms=")[1].split(",")[0].strip('"'))
+            assert 100 <= delay <= 2000, line
         assert ",rediscovery_completed,internal,rediscovery,success," in events
         assert ",session_reset," not in events and schedule.read_text() == original
         print("PASS: automatic rediscovery and schedule preservation")

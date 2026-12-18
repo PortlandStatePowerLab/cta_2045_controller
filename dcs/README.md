@@ -158,6 +158,22 @@ or failure of the function call.
 
 ### Additional Testing Notes
 
+### Startup discovery retries
+
+The controller applies the randomized retry recommendation in §6.1.5.2
+only to the Data Link and Intermediate support probes, maximum payload
+query and Device Information GET during session startup. Each query has
+one initial attempt and up to three retries. A missing Link ACK, Invalid
+Byte NAK (01) or Checksum Error NAK (03) triggers a random 100–2,000 ms
+wait before another attempt. The receiver stays active during the wait.
+Maximum payload negotiation retains its existing retry on a missing
+Data Link reply after attempts one and two within the same four-attempt cap.
+
+No generic retry runs in the serial queue. Polling, scheduled commands,
+SETs, grouped pricing and Wake refresh keep their existing behavior.
+The Linux pseudo-terminal test in `test/reboot_session.py` covers discovery
+failures, session restart and schedule preservation.
+
 ### Request write failures
 
 The controller waits for a Link ACK/NAK only when the serial port accepts

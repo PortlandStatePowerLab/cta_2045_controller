@@ -30,6 +30,7 @@
 #include <thread>
 #include <chrono>
 #include <atomic>
+#include <random>
 #include <array>
 
 //#include <QCoreApplication>
@@ -121,12 +122,34 @@ string scheduledCommandOpcode1(char cmd)
 	}
 }
 
+// Section 6.1.5.2. Keep retries at startup so normal traffic cannot be replayed.
+static bool retryDiscovery(const ResponseCodes& result, int attempt, const char* command,
+	const atomic<bool>& stop)
+{
+	if (attempt >= 4 || stop)
+		return false;
+	const bool corrupt = result.responesCode == ResponseCode::NAK &&
+		(result.nak == LinkLayerNakCode::INVALID_BYTE || result.nak == LinkLayerNakCode::CHECKSUM_ERROR);
+	if (!corrupt && result.responesCode != ResponseCode::NO_ACK_RECEIVED)
+		return false;
+
+	static mt19937 generator(random_device{}());
+	const auto delay = chrono::milliseconds(uniform_int_distribution<int>(100, 2000)(generator));
+	logCtaEvent("discovery_retry", "internal", command, responseCodeName(result.responesCode),
+		to_string(attempt + 1), "delay_ms=" + to_string(delay.count()), "", "startup",
+		"", "", corrupt ? to_string(static_cast<int>(result.nak)) : "");
+	const auto until = chrono::steady_clock::now() + delay;
+	while (!stop && chrono::steady_clock::now() < until)
+		this_thread::sleep_until(min(until, chrono::steady_clock::now() + chrono::milliseconds(50)));
+	return !stop;
+}
+
 // Return false only for an explicit Unsupported Message Type NAK.
-static bool probeMessageType(ICEA2045DeviceUCM& device, bool dataLink)
+static bool probeMessageType(ICEA2045DeviceUCM& device, bool dataLink, const atomic<bool>& stop)
 {
 	const char* command = dataLink ? "support_data_link_messages" : "support_intermediate_messages";
 	const char* target = dataLink ? "08 03" : "08 02";
-	for (int attempt = 0; attempt < 3; ++attempt)
+	for (int attempt = 1; !stop; ++attempt)
 	{
 		logCtaEvent("query_sent", "outbound", command, "pending", target, "", "", "startup");
 		try
@@ -144,8 +167,7 @@ static bool probeMessageType(ICEA2045DeviceUCM& device, bool dataLink)
 			logCtaEvent("query_completed", "outbound", command, status, target,
 				"", "", "startup", "", "", nak);
 			LOG(INFO) << "Message Type Supported " << target << ": " << status;
-			if (reply.responesCode == ResponseCode::NO_ACK_RECEIVED ||
-				reply.responesCode == ResponseCode::TIMEOUT)
+			if (retryDiscovery(reply, attempt, command, stop))
 				continue;
 			return !(rejected && reply.nak == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE);
 		}
@@ -908,15 +930,14 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 	});
 
 	bool startupRetry = false;
-	const bool allowDataLink = probeMessageType(*device, true);
+	const bool allowDataLink = probeMessageType(*device, true, stopService);
 	if (!allowDataLink)
 	{
 		LOG(WARNING) << "Data Link unsupported. Skipping payload negotiation. Using 2 bytes.";
 		logCtaEvent("payload_fallback", "internal", "query_max_payload",
 			"message_type_unsupported", "2", "", "", "startup");
 	}
-	constexpr int maxAttempts = 3;
-	for (int attempt = 1; allowDataLink && attempt <= maxAttempts; ++attempt)
+	for (int attempt = 1; allowDataLink && !stopService; ++attempt)
 	{
 		logCtaEvent("query_sent", "outbound", "query_max_payload", "pending",
 			"", "", "", "startup", "24", "0");
@@ -928,8 +949,9 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 		const auto status = maxPayloadResult.responesCode;
 		if (status == ResponseCode::OK)
 			break;
-		if (attempt < maxAttempts && (status == ResponseCode::TIMEOUT ||
-				status == ResponseCode::NO_ACK_RECEIVED))
+		// Preserve the existing Data Link reply timeout policy within the same attempt budget.
+		if ((attempt < 3 && status == ResponseCode::TIMEOUT) ||
+			retryDiscovery(maxPayloadResult, attempt, "query_max_payload", stopService))
 			continue;
 		startupRetry = Rediscovery::temporary(status);
 		LOG(WARNING) << "Maximum payload negotiation failed (" << responseCodeName(status)
@@ -938,32 +960,39 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 			responseCodeName(status), "2", "", "", "startup");
 		break;
 	}
-	probeMessageType(*device, false);
+	probeMessageType(*device, false, stopService);
 	const auto nextUtcSync = syncUtcTime(*device, "startup");
 
-	logCtaEvent(
-		"query_sent", "outbound", "device_information", "pending",
-		"", "", "", "startup", "1", "1");
-	ResponseCodes deviceInfoResult =
-		device->intermediateGetDeviceInformation().get();
-	string deviceInfoCompletion =
-		responseCodeName(deviceInfoResult.responesCode);
-	string deviceInfoResponseCode;
-	string deviceInfoResponseName;
-	if (deviceInfoResult.responesCode == ResponseCode::OK
-			&& deviceInfoResult.hasIntermediateResponseCode)
+	ResponseCodes deviceInfoResult{};
+	for (int attempt = 1; ; ++attempt)
 	{
-		deviceInfoResponseCode = to_string(
-			static_cast<int>(deviceInfoResult.intermediateResponseCode));
-		deviceInfoResponseName = intermediateResponseCodeName(
-			deviceInfoResult.intermediateResponseCode);
-		if (deviceInfoResult.intermediateResponseCode != 0x00)
-			deviceInfoCompletion = deviceInfoResponseName;
+		logCtaEvent(
+			"query_sent", "outbound", "device_information", "pending",
+			"", "", "", "startup", "1", "1");
+		deviceInfoResult =
+			device->intermediateGetDeviceInformation().get();
+		string deviceInfoCompletion =
+			responseCodeName(deviceInfoResult.responesCode);
+		string deviceInfoResponseCode;
+		string deviceInfoResponseName;
+		if (deviceInfoResult.responesCode == ResponseCode::OK
+				&& deviceInfoResult.hasIntermediateResponseCode)
+		{
+			deviceInfoResponseCode = to_string(
+				static_cast<int>(deviceInfoResult.intermediateResponseCode));
+			deviceInfoResponseName = intermediateResponseCodeName(
+				deviceInfoResult.intermediateResponseCode);
+			if (deviceInfoResult.intermediateResponseCode != 0x00)
+				deviceInfoCompletion = deviceInfoResponseName;
+		}
+		logCtaEvent(
+			"query_completed", "outbound", "device_information",
+			deviceInfoCompletion, "", "", "", "startup", "1", "1",
+			deviceInfoResult.responesCode == ResponseCode::NAK ? to_string(static_cast<int>(deviceInfoResult.nak)) : "",
+			"", "", "", deviceInfoResponseCode, deviceInfoResponseName);
+		if (!retryDiscovery(deviceInfoResult, attempt, "device_information", stopService))
+			break;
 	}
-	logCtaEvent(
-		"query_completed", "outbound", "device_information",
-		deviceInfoCompletion, "", "", "", "startup", "1", "1",
-		"", "", "", "", deviceInfoResponseCode, deviceInfoResponseName);
 
     TemperatureReadbacks temperatures;
     temperatures.baseline(*device, ucm);

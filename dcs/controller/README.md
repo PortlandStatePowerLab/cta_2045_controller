@@ -158,6 +158,22 @@ the open port, Sleep handling, outage history, log files and schedule. The
 existing Wake behavior and scheduler still apply. The reset itself never
 replays previous commands. Serial-port recovery is described below.
 
+## Startup discovery
+
+During startup, each support probe, maximum payload query and Device
+Information GET can make up to four attempts. For a missing Link ACK or
+an Invalid Byte or Checksum Error Link NAK, look for `discovery_retry` in
+`cta_events.csv`. The argument gives the next attempt number and the
+details give the selected delay in milliseconds (100–2,000). Each attempt
+still has its own query events. An explicit unsupported response ends
+that query immediately. Silence alone does not establish lack of support.
+
+Allow up to six seconds of additional randomized waits per affected query,
+plus the exchanges themselves, before scheduled processing begins. Existing
+schedule timestamps stay fixed. Check for overdue commands after slow startup.
+The four-minute heartbeat, hourly Simple Time Sync, Wake refresh and
+one-minute Set UTC Time failure handling are separate from these retries.
+
 ## Automatic rediscovery
 
 The service loop retries temporary startup failures in maximum payload
@@ -165,7 +181,8 @@ negotiation or Device Information after one minute. A return of valid traffic
 after two or more link failures, a failure with a gap of at least 30 seconds,
 or over 15 minutes of silence also triggers rediscovery. The first such
 return can start an attempt immediately. Further attempts wait at least
-one minute after completion. A single brief missed ACK only logs a warning.
+one minute after completion. A single brief missed ACK does not by itself
+trigger rediscovery.
 
 While awake, the loop queues one request at a time after scheduled work
 and normal polling. It checks Data Link support, negotiates maximum
