@@ -351,6 +351,8 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 		{
 			m_ucm->processRawSetpointsReply(
 				reinterpret_cast<const unsigned char*>(message) + 4, message->getLength());
+			if ((length == 8 || length == 10) && payload[2] == 0 && payload[5] > 1)
+				return acknowledgeMalformedReply();
 			if (message->getLength() + 6 == sizeof(cea2045IntermediateResponse))
 			{
 				cea2045IntermediateResponse *intermediateResponse = (cea2045IntermediateResponse *)message;

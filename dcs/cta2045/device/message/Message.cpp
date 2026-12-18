@@ -123,7 +123,7 @@ void Message::setResponseCode(
 		ResponseCode responseCode,
 		bool hasIntermediateResponseCode,
 		unsigned char intermediateResponseCode,
-		unsigned char applicationNakReason)
+		unsigned char applicationNakReason, const unsigned char* temperature, unsigned length)
 {
 	ResponseCodes responesCodes;
 
@@ -132,6 +132,8 @@ void Message::setResponseCode(
 	responesCodes.hasIntermediateResponseCode = hasIntermediateResponseCode;
 	responesCodes.intermediateResponseCode = intermediateResponseCode;
 	responesCodes.applicationNakReason = applicationNakReason;
+	if (temperature)
+		responesCodes.temperaturePayload.assign(temperature, temperature + length);
 
 	m_promise.set_value(responesCodes);
 }

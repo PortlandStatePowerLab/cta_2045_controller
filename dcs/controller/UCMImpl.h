@@ -30,6 +30,7 @@ private:
     string m_publicDeviceInfo;
     string m_startupSetpoints = ",not_requested,,,,";
     bool m_collectStartupSetpoints = true;
+    int m_offsetSupport = -1;
     void savePublicDeviceInfo();
     void captureStartupSetpoints(unsigned char code, unsigned short deviceType,
         unsigned char units, unsigned short first, const string& second);
@@ -38,6 +39,11 @@ private:
 
 public:
 	UCMImpl();
+    int offsetSupport()
+    {
+        lock_guard<mutex> guard(m_startupInfoMutex);
+        return m_offsetSupport;
+    }
     void finishStartupSetpoints(const string& status);
 	virtual ~UCMImpl();
 

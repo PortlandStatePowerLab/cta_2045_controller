@@ -10,6 +10,7 @@
 #include "PowerLevelInput.h"
 #include "RelativePriceInput.h"
 #include "SetpointInput.h"
+#include "TemperatureReadbacks.h"
 
 #include <easylogging++.h>
 
@@ -41,12 +42,11 @@ INITIALIZE_EASYLOGGINGPP
 #include <cta2045/util/MSTimer.h>
 #include <cta2045/linklayer/SerialFrameLog.h>
 
-bool perform_command(char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
-void commodity_service_loop(
+bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
+void commodity_service_loop(TemperatureReadbacks& temperatures,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	std::chrono::steady_clock::time_point nextUtcSync);
-const char* responseCodeName(ResponseCode code);
 
 void performAdvancedLoadUpReadback(
 	const string& eventId,
@@ -110,33 +110,6 @@ string scheduledCommandOpcode1(char cmd)
 	}
 }
 
-const char* responseCodeName(ResponseCode code)
-{
-	switch (code)
-	{
-	case ResponseCode::OK: return "ok";
-	case ResponseCode::TIMEOUT: return "timeout";
-	case ResponseCode::BAD_CRC: return "bad_crc";
-	case ResponseCode::INVALID_RESPONSE: return "invalid_response";
-	case ResponseCode::NO_ACK_RECEIVED: return "no_ack_received";
-	case ResponseCode::NAK: return "nak";
-	case ResponseCode::APPLICATION_NAK: return "application_nak";
-	case ResponseCode::MESSAGE_TYPE_UNSUPPORTED: return "message_type_unsupported";
-	case ResponseCode::PAYLOAD_NOT_NEGOTIATED: return "payload_not_negotiated";
-	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload_too_large";
-	case ResponseCode::INTER_MESSAGE_TIMEOUT: return "inter_message_timeout";
-	case ResponseCode::SEND_ERROR: return "send_error";
-	}
-	return "unknown";
-}
-
-string queryCompletion(const ResponseCodes& result)
-{
-    if (result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode)
-        return intermediateResponseCodeName(result.intermediateResponseCode);
-    return responseCodeName(result.responesCode);
-}
-
 // Return false only for an explicit Unsupported Message Type NAK.
 static bool probeMessageType(ICEA2045DeviceUCM& device, bool dataLink)
 {
@@ -176,14 +149,13 @@ static bool probeMessageType(ICEA2045DeviceUCM& device, bool dataLink)
 	return true;
 }
 
-ResponseCodes collectTemperatureQuery(shared_ptr<ICEA2045DeviceUCM> dev, bool setpoints,
-        const string& source = "periodic")
+ResponseCodes collectPresentTemperature(shared_ptr<ICEA2045DeviceUCM> dev)
 {
-    const string command = setpoints ? "get_setpoints" : "get_present_temperature";
-    const string opcode2 = setpoints ? "3" : "4";
+    const string command = "get_present_temperature";
+    const string opcode2 = "4";
+    const string source = "periodic";
     logCtaEvent("query_sent", "outbound", command, "pending", "", "", "", source, "3", opcode2);
-    const ResponseCodes result = setpoints ? dev->intermediateGetSetPoint().get()
-        : dev->intermediateGetPresentTemperature().get();
+    const ResponseCodes result = dev->intermediateGetPresentTemperature().get();
     const bool hasCode = result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode;
     logCtaEvent("query_completed", "outbound", command, queryCompletion(result),
         "", "", "", source, "3", opcode2, "", "", "", "",
@@ -291,7 +263,7 @@ static bool parseDecimalByte(const string& token, unsigned char& value)
 	return true;
 }
 
-static void sendTemperatureOffset(ICEA2045DeviceUCM& device, const string& input)
+static void sendTemperatureOffset(TemperatureReadbacks& temperatures, ICEA2045DeviceUCM& device, const string& input)
 {
 	istringstream fields(input);
 	string offsetText, unitsText, targetText, extra;
@@ -326,6 +298,11 @@ static void sendTemperatureOffset(ICEA2045DeviceUCM& device, const string& input
 		logCtaEvent("command_completed", "outbound", "set_temperature_offset", status,
 			input, details, "", "interactive", "3", "2", "", "", "", "",
 			hasStatus ? to_string(result.intermediateResponseCode) : "", hasStatus ? status : "");
+		TemperatureCheck check(TemperatureCheck::Clock::now(), "post_command", "");
+		check.offset = offset;
+		check.units = static_cast<int>(units);
+		check.target = targeted ? static_cast<int>(target) : -1;
+		temperatures.configuration(result, check);
 		cout << "Set Temperature Offset: " << status << endl;
 	}
 	catch (const exception& error)
@@ -336,7 +313,7 @@ static void sendTemperatureOffset(ICEA2045DeviceUCM& device, const string& input
 	}
 }
 
-static void sendCyclingCommand(ICEA2045DeviceUCM& device, const string& input, bool start)
+static void sendCyclingCommand(TemperatureReadbacks& temperatures, ICEA2045DeviceUCM& device, const string& input, bool start)
 {
 	const std::array<unsigned int, 6> limits = start
 		? std::array<unsigned int, 6>{{0xffffffffu, 65535, 100, 255, 255, 255}}
@@ -398,6 +375,7 @@ static void sendCyclingCommand(ICEA2045DeviceUCM& device, const string& input, b
 		logCtaEvent("command_completed", "outbound", command, status,
 			input, details, "", "interactive", "4", opcode2, "", "", "", "",
 			hasStatus ? to_string(result.intermediateResponseCode) : "", hasStatus ? status : "");
+		temperatures.command(result, start ? 'y' : 'Y', start ? values[1] : 0, to_string(values[0]));
 		cout << (start ? "Start Cycling" : "Terminate Cycling") << " for event "
 			 << values[0] << " returned " << status << endl;
 	}
@@ -593,17 +571,8 @@ int main(int argc, char* argv[])
 		deviceInfoCompletion, "", "", "", "startup", "1", "1",
 		"", "", "", "", deviceInfoResponseCode, deviceInfoResponseName);
 
-    try
-    {
-        const ResponseCodes setpoints = collectTemperatureQuery(device, true, "startup");
-        ucm.finishStartupSetpoints(queryCompletion(setpoints));
-    }
-    catch (const exception& error)
-    {
-        logCtaEvent("query_exception", "outbound", "get_setpoints", "error",
-            "", error.what(), "", "startup", "3", "3");
-        ucm.finishStartupSetpoints("exception");
-    }
+    TemperatureReadbacks temperatures;
+    temperatures.baseline(*device, ucm);
 
 	LOG(INFO) << "starting commodity service...";
 	LOG(INFO) << "schedule processing is "
@@ -612,7 +581,7 @@ int main(int argc, char* argv[])
 		<< (automaticOutsideComm ? "auto (4-minute refresh)" : "manual");
 	std::atomic<bool> stopService(false);
 	std::thread commodity([&] {
-		commodity_service_loop(device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
+		commodity_service_loop(temperatures, device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
 	});
 	bool reportedDisconnected = false;
     sleep(5);
@@ -633,6 +602,7 @@ int main(int argc, char* argv[])
 		cout<<"y- Start autonomous cycling now\n";
 		cout<<"Y- Terminate autonomous cycling\n";
 		cout<<"t- Get present temperature\n";
+		cout<<"b- Read temperature setpoints and current offset\n";
 		cout<<"j- Get temperature setpoints\n";
 		cout<<"w- Set temperature setpoints\n";
 		cout<<"u- Customer Override\n";
@@ -661,7 +631,7 @@ int main(int argc, char* argv[])
 					unsigned char units = 0x03;    // 1000Wh units
 					
 					std::cout << "Advanced Load Up initiated with spec values..." << std::endl;
-					device->intermediateSetAdvancedLoadUp(duration, value, units).get();
+					temperatures.command(device->intermediateSetAdvancedLoadUp(duration, value, units).get(), c, duration, "");
 					cout << "Loading..."<< endl;
 					sleep(15);
 
@@ -672,7 +642,7 @@ int main(int argc, char* argv[])
 
 			case 'c':
 				cout << "Sending CRITICAL PEAK EVENT..." << endl;
-				device->basicCriticalPeakEvent(0).get();
+				temperatures.command(device->basicCriticalPeakEvent(0).get(), c, 0, "");
 				cout << "Loading..."<< endl;
 				sleep(15);
 
@@ -682,7 +652,7 @@ int main(int argc, char* argv[])
 
 			case 'e':
 				cout << "Sending END SHED..." << endl;
-				device->basicEndShed(0).get();
+				temperatures.command(device->basicEndShed(0).get(), c, 0, "");
 				cout << "Loading..."<< endl;
 				sleep(15);
 
@@ -692,7 +662,7 @@ int main(int argc, char* argv[])
 
 			case 'g':
 				cout << "Sending GRID EMERGENCY..." << endl;
-				device->basicGridEmergency(0).get();
+				temperatures.command(device->basicGridEmergency(0).get(), c, 0, "");
 				cout << "Loading..."<< endl;
 				sleep(15);
 
@@ -702,7 +672,7 @@ int main(int argc, char* argv[])
 
 			case 'l':
 				cout << "Sending LOAD UP..." << endl;
-				device->basicLoadUp(0).get();
+				temperatures.command(device->basicLoadUp(0).get(), c, 0, "");
 				cout << "Loading..."<< endl;
 				sleep(15);
 
@@ -745,6 +715,7 @@ int main(int argc, char* argv[])
 				try
 				{
 					const auto result = device->basicPowerLevel(power.opcode2).get();
+					temperatures.command(result, c, 0, "");
 					const string status = responseCodeName(result.responesCode);
 					const string reason = result.responesCode == ResponseCode::APPLICATION_NAK
 						? to_string(result.applicationNakReason) : "";
@@ -784,7 +755,7 @@ int main(int argc, char* argv[])
 
 			case 's':
 				cout << "Sending SHED..." << endl;
-				device->basicShed(0).get();
+				temperatures.command(device->basicShed(0).get(), c, 0, "");
 				cout << "Loading..."<< endl;
 				sleep(15);
 
@@ -818,15 +789,23 @@ int main(int argc, char* argv[])
 				setAdvancedLoadUpCapability(*device, c == 'v');
 				break;
 			
+			case 'b':
+				TemperatureReadbacks().pair(*device, TemperatureCheck(TemperatureCheck::Clock::now(), "manual", ""));
+				break;
 			case 'z':
+			{
 				stopService = true;
 				commodity.join();
+				TemperatureCheck recovery(TemperatureCheck::Clock::now(), "post_run_normal", "");
+				bool verifyNormal = false;
 				cout << "Returning state to normal..." << endl;
 				logCtaEvent(
 					"command_sent", "outbound", "run_normal", "pending", "0",
 					"", "", "shutdown", "2", "0");
 				{
 					ResponseCodes result = device->basicEndShed(0).get();
+					verifyNormal = result.responesCode == ResponseCode::OK && temperatures.enabled();
+					recovery.due = TemperatureCheck::Clock::now() + chrono::seconds(30);
 					logCtaEvent(
 						"command_completed", "outbound", "run_normal",
 						responseCodeName(result.responesCode), "0",
@@ -840,8 +819,14 @@ int main(int argc, char* argv[])
 
 				cout << "Querying operational state after normal command..." << endl;
 				device->basicQueryOperationalState().get();
+				if (verifyNormal)
+				{
+					this_thread::sleep_until(recovery.due);
+					temperatures.pair(*device, recovery);
+				}
 				shutdown = true;
 				break;
+			}
 			case 'C':
 				device->intermediateGetCommodity().get();
 				break;
@@ -893,7 +878,7 @@ int main(int argc, char* argv[])
 					 << "Omit the opcode to request an immediate offset.\n> ";
 				string input;
 				if (!getline(cin, input)) { shutdown = true; break; }
-				sendTemperatureOffset(*device, input);
+				sendTemperatureOffset(temperatures, *device, input);
 				break;
 			}
 
@@ -908,7 +893,7 @@ int main(int argc, char* argv[])
 					: "Enter the event ID and optional end randomization in minutes (e.g. 42): ");
 				string input;
 				if (!getline(cin, input)) { shutdown = true; break; }
-				sendCyclingCommand(*device, input, start);
+				sendCyclingCommand(temperatures, *device, input, start);
 				break;
 			}
 
@@ -939,6 +924,12 @@ int main(int argc, char* argv[])
 					cout << "Sending setpoint words " << words.str() << endl;
 					const auto result = device->intermediateSetSetpoints(
 						setpoints.deviceType, setpoints.units, setpoints.first, setpoints.second).get();
+					TemperatureCheck check(TemperatureCheck::Clock::now(), "post_command", "");
+					check.units = static_cast<int>(setpoints.units);
+					check.deviceType = setpoints.deviceType;
+					check.first = setpoints.first;
+					check.second = setpoints.second;
+					temperatures.configuration(result, check);
 					cout << "Temperature setpoint SET: " << queryCompletion(result) << endl;
 				}
 				break;
@@ -972,7 +963,7 @@ int main(int argc, char* argv[])
 }
 
 
-bool perform_command(char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev){
+bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev){
 	if (tolower(cmd) == 'v')
 	{
 		performAdvancedLoadUpReadback(eventId, argument, dev);
@@ -1063,6 +1054,7 @@ bool perform_command(char cmd, unsigned int argument, unsigned int value, unsign
 				? to_string(result.applicationNakReason) : "",
 			"", "", "", intermediateCode, intermediateName);
 
+		temperatures.command(result, tolower(cmd), argument, eventId);
 		const bool shouldScheduleReadback = tolower(cmd) == 'a'
 				&& result.responesCode == ResponseCode::OK
 				&& result.hasIntermediateResponseCode
@@ -1073,7 +1065,7 @@ bool perform_command(char cmd, unsigned int argument, unsigned int value, unsign
 }
 
 
-void commodity_service_loop(
+void commodity_service_loop(TemperatureReadbacks& temperatures,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	chrono::steady_clock::time_point nextUtcSync){
@@ -1083,7 +1075,6 @@ void commodity_service_loop(
     const chrono::seconds schedulerInterval(1);
     const chrono::seconds commodityInterval(60);
     bool presentTemperatureNotImplemented = false;
-    bool setpointsNotImplemented = false;
     const chrono::seconds operationalStateInterval(30);
     chrono::steady_clock::time_point nextCommodityRead = chrono::steady_clock::now();
     chrono::steady_clock::time_point nextOperationalStateRead = chrono::steady_clock::now();
@@ -1229,7 +1220,7 @@ void commodity_service_loop(
 		    cout<<t<<','<<cmd<<','<<argumentValue<<" (PASSED!)\n";
 		    try
 		    {
-		    const bool shouldScheduleReadback = perform_command(
+		    const bool shouldScheduleReadback = perform_command(temperatures,
 		        cmd,
 		        static_cast<unsigned int>(argumentValue),
 		        static_cast<unsigned int>(advancedValue),
@@ -1289,6 +1280,7 @@ void commodity_service_loop(
 	}
 	}
 	// ------------------------------ end of scheduler ----------------------
+	if (!stop) temperatures.runDue(*dev);
 	if (!stop && chrono::steady_clock::now() >= nextUtcSync)
 		nextUtcSync = syncUtcTime(*dev, "periodic");
 
@@ -1328,26 +1320,11 @@ void commodity_service_loop(
 	            "query_exception", "outbound", "get_commodity", "error",
 	            "", error.what(), "", "periodic", "6", "0");
 	    }
-        if (!stop && !setpointsNotImplemented)
-        {
-            try
-            {
-                const ResponseCodes setpoints = collectTemperatureQuery(dev, true);
-                setpointsNotImplemented = setpoints.responesCode == ResponseCode::OK
-                    && setpoints.hasIntermediateResponseCode
-                    && setpoints.intermediateResponseCode == 0x01;
-            }
-            catch (const exception& error)
-            {
-                logCtaEvent("query_exception", "outbound", "get_setpoints", "error",
-                    "", error.what(), "", "periodic", "3", "3");
-            }
-        }
         if (!stop && !presentTemperatureNotImplemented)
         {
             try
             {
-                const ResponseCodes temperature = collectTemperatureQuery(dev, false);
+                const ResponseCodes temperature = collectPresentTemperature(dev);
                 presentTemperatureNotImplemented = temperature.responesCode == ResponseCode::OK
                     && temperature.hasIntermediateResponseCode
                     && temperature.intermediateResponseCode == 0x01;

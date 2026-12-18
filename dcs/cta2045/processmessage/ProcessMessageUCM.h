@@ -125,6 +125,13 @@ public:
 	virtual void processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
 
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
+	void processTemperatureGetStatus(const unsigned char* payload) override
+	{
+		if (payload[1] == 0x82)
+			m_ucm->processTemperatureOffsetPayload(payload, 3);
+		else
+			m_ucm->processRawSetpointsReply(payload, 3);
+	}
 	void processAmbiguousLoadUpStatus(const unsigned char* payload) override
 	{
 		m_ucm->processAmbiguousLoadUpStatus(payload);

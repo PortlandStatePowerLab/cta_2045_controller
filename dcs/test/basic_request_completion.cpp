@@ -17,6 +17,7 @@
 #include <easylogging++.h>
 
 #include "controller/UCMImpl.h"
+#include "controller/TemperatureReadbacks.h"
 #include "controller/CtaUtcClock.h"
 #include "controller/PowerLevelInput.h"
 #include "controller/RelativePriceInput.h"
@@ -698,6 +699,33 @@ static void checkSetTemperatureOffset()
     const auto readback = get.get();
     assert(readback.responesCode == ResponseCode::OK && readback.hasIntermediateResponseCode);
     assert(readback.intermediateResponseCode == 0);
+
+    queueReplies({{3, 0x82, 0}, {3, 0x82, 0, 5, 1, SHED}, {3, 0x82, 0, 7, 0, CPP}});
+    auto matched = device.intermediateGetTemperatureOffset(CPP);
+    device.processNextRequest();
+    assert(matched.get().temperaturePayload == Bytes({3, 0x82, 0, 7, 0, CPP}));
+    queueReplies({{3, 0x82, 0}});
+    auto noOffset = device.intermediateGetTemperatureOffset();
+    device.processNextRequest();
+    assert(noOffset.get().responesCode == ResponseCode::INVALID_RESPONSE);
+
+    const Bytes point{3, 0x83, 0, 0, 3, 0, 0, 120};
+    queueReplies({{3, 0x83, 0}, {3, 0x82, 0, 4, 0}, point});
+    auto getPoint = device.intermediateGetSetPoint();
+    device.processNextRequest();
+    assert(getPoint.get().temperaturePayload == point);
+    queueReplies({point, {3, 0x83, 2}});
+    auto setPoint = device.intermediateSetSetpoints(3, TemperatureUnits::F, 120, 0x8000);
+    device.processNextRequest();
+    assert(setPoint.get().intermediateResponseCode == 2);
+    queueReplies({{3, 0x83, 0}});
+    auto noPoint = device.intermediateGetSetPoint();
+    device.processNextRequest();
+    assert(noPoint.get().responesCode == ResponseCode::INVALID_RESPONSE);
+    queueReplies({{3, 0x83, 1}});
+    auto unsupported = device.intermediateGetSetPoint();
+    device.processNextRequest();
+    assert(unsupported.get().intermediateResponseCode == 1);
 }
 
 static void checkAutonomousCycling()
@@ -923,6 +951,113 @@ static void checkMessageTypeProbes()
     assert(receive(makeFrame(0x08, 0x04, {})) == unsupported);
 }
 
+class TemperatureDevice : public CEA2045DeviceUCM
+{
+public:
+    TemperatureDevice() : CEA2045DeviceUCM(nullptr, nullptr) {}
+    std::vector<int> requests;
+    bool rejectOffset = false;
+    std::future<ResponseCodes> reply(int target)
+    {
+        requests.push_back(target);
+        ResponseCodes result{};
+        result.responesCode = ResponseCode::OK;
+        result.hasIntermediateResponseCode = true;
+        if (target == -2)
+            result.temperaturePayload = {3, 0x83, 0, 0, 3, 0, 0, 120};
+        else if (rejectOffset)
+            result.intermediateResponseCode = 1;
+        else
+        {
+            result.temperaturePayload = {3, 0x82, 0, 4, 0};
+            if (target >= 0) result.temperaturePayload.push_back(target);
+        }
+        std::promise<ResponseCodes> response;
+        response.set_value(result);
+        return response.get_future();
+    }
+    std::future<ResponseCodes> intermediateGetSetPoint() override { return reply(-2); }
+    std::future<ResponseCodes> intermediateGetTemperatureOffset() override { return reply(-1); }
+    std::future<ResponseCodes> intermediateGetTemperatureOffset(unsigned char code) override { return reply(code); }
+};
+
+static void checkTemperatureReadbacks()
+{
+    using Seconds = std::chrono::seconds;
+    const auto start = TemperatureCheck::Clock::time_point{};
+    TemperatureCheck job(start, "", "");
+    TemperatureReadbacks plan;
+    ResponseCodes accepted{};
+    accepted.responesCode = ResponseCode::OK;
+    auto failed = accepted;
+    failed.responesCode = ResponseCode::APPLICATION_NAK;
+    plan.command(failed, 's', 10, "failed", start);
+    plan.command(accepted, 'o', 1, "heartbeat", start);
+    assert(!plan.take(job, start + Seconds(600)));
+    plan.command(accepted, 's', 10, "shed1", start);
+    assert(!plan.take(job, start + Seconds(29)));
+    assert(plan.take(job, start + Seconds(30)) && job.eventId == "shed1" && job.source == "post_command");
+    assert(!plan.take(job, start + Seconds(229)));
+    assert(plan.take(job, start + Seconds(230)) && job.source == "event_expiration");
+    assert(!plan.take(job, start + Seconds(600)));
+    plan.command(accepted, 'c', 10, "peak", start);
+    plan.command(accepted, 'e', 0, "normal", start + Seconds(90));
+    assert(!plan.take(job, start + Seconds(119)));
+    assert(plan.take(job, start + Seconds(120)) && job.eventId == "normal" && job.source == "post_run_normal");
+    assert(!plan.take(job, start + Seconds(600)));
+    assert(TemperatureReadbacks::durationSeconds('s', 0) == 0);
+    assert(TemperatureReadbacks::durationSeconds('l', 255) == 0);
+    assert(TemperatureReadbacks::durationSeconds('g', 254) == 129032);
+    assert(TemperatureReadbacks::durationSeconds('a', 0xffff) == 0);
+    assert(TemperatureReadbacks::durationSeconds('a', 60) == 3600);
+    assert(TemperatureReadbacks::durationSeconds('y', 60) == 3600);
+
+    setenv("CTA_EVENT_LOG_PATH", "temperature_checks.csv", 1);
+    setenv("CTA_DEVICE_INFO_LOG_PATH", "temperature_info.csv", 1);
+    for (int capability : {-1, 0, 1})
+    {
+        TemperatureDevice dev;
+        UCMImpl ucm;
+        if (capability >= 0)
+        {
+            cea2045DeviceInfoResponse info{};
+            info.length = htobe16(53);
+            info.capability[3] = capability ? 8 : 0;
+            ucm.processDeviceInfoResponse(&info);
+        }
+        TemperatureReadbacks reads;
+        reads.baseline(dev, ucm);
+        std::vector<int> expected{-2};
+        if (capability != 0) expected.push_back(-1);
+        if (capability == 1) expected.insert(expected.end(), {SHED, CPP});
+        assert(dev.requests == expected);
+        dev.requests.clear();
+        reads.pair(dev, job);
+        assert(dev.requests == (capability == 0 ? std::vector<int>{-2} : std::vector<int>{-2, -1}));
+    }
+    TemperatureDevice dev;
+    TemperatureCheck verify(start, "post_command", "offset1");
+    verify.offset = 4;
+    verify.units = 0;
+    verify.target = SHED;
+    accepted.hasIntermediateResponseCode = true;
+    plan.configuration(accepted, verify);
+    assert(plan.take(job, start + Seconds(30)));
+    plan.pair(dev, job);
+    assert(dev.requests == std::vector<int>({-2, SHED}));
+    std::ifstream file("temperature_checks.csv");
+    std::ostringstream text;
+    text << file.rdbuf();
+    assert(text.str().find("offset1,query_completed,outbound,get_temperature_offset,success,1,post_command") != std::string::npos);
+    assert(text.str().find("verification=match") != std::string::npos);
+    dev.rejectOffset = true;
+    job.target = -1;
+    plan.pair(dev, job);
+    dev.requests.clear();
+    plan.pair(dev, job);
+    assert(dev.requests == std::vector<int>{-2});
+}
+
 static void checkFrameLog()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
@@ -995,4 +1130,5 @@ int main()
     checkAutonomousCycling();
     checkDiscoveryPolicy();
     checkAdvancedLoadUp();
+    checkTemperatureReadbacks();
 }

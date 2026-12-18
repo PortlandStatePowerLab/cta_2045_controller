@@ -218,6 +218,39 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
 	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
 	const auto requestCode = response->getMessageCode();
+	const bool getOffset = requestCode == MessageCode::GET_TEMPERATURE_OFFSET;
+	const bool getSetpoints = requestCode == MessageCode::GET_SETPOINTS_REQUEST;
+	const bool settingSetpoints = requestCode == MessageCode::SET_SETPOINTS_REQUEST;
+	const bool setpointReply = intermediateOpcode ==
+		static_cast<unsigned int>(IntermediateTypeCode::GET_SET_SETPOINT_RESPONSE);
+	if (setpointReply != (getSetpoints || settingSetpoints) ||
+		(settingSetpoints && (length == 8 || length == 10)))
+	{
+		processRequest(messageHeader);
+		return false;
+	}
+	if ((getSetpoints || (getOffset && offsetReply)) && length == 3)
+	{
+		// A status-only success can be a delayed SET acknowledgement.
+		m_linkLayer->sendLinkLayerAck();
+		m_processMessage->processTemperatureGetStatus(payload);
+		if (payload[2] == 0)
+		{
+			response->rememberAmbiguousStatus(0);
+			return false;
+		}
+		response->setResponseCode(ResponseCode::OK, true, payload[2]);
+		return true;
+	}
+	if (getOffset && offsetGetReply && payload[2] == 0)
+	{
+		const bool targeted = response->getNumBytes() == 9;
+		if ((length == 6) != targeted || (targeted && payload[5] != response->getBuffer()[6]))
+		{
+			processRequest(messageHeader);
+			return false;
+		}
+	}
 	const bool loadUpReply = intermediateOpcode ==
 		static_cast<unsigned int>(IntermediateTypeCode::ADVANCED_LOAD_UP_RESPONSE);
 	const bool getLoadUp = requestCode == MessageCode::GET_ADVANCED_LOAD_UP_REQUEST;
@@ -283,7 +316,7 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		const bool valid = m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
 		if (valid && messageHeader->getLength() < 3)
 			return false; // A valid inbound request can arrive while waiting for a reply.
-		if (!valid || (settingOffset && length != 3))
+		if (!valid || ((settingOffset || settingSetpoints) && length != 3))
 		{
 			response->setResponseCode(ResponseCode::INVALID_RESPONSE);
 			return true;
@@ -291,7 +324,8 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		cea2045IntermediateResponse *intermediateResponse =
 				(cea2045IntermediateResponse *)messageHeader;
 		response->setResponseCode(
-				ResponseCode::OK, true, intermediateResponse->responseCode);
+				ResponseCode::OK, true, intermediateResponse->responseCode, 0,
+				getOffset || getSetpoints ? payload : nullptr, length);
 	}
 	else
 	{

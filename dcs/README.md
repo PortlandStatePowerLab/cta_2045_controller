@@ -158,6 +158,37 @@ exists; this file must not be published. The conformance runner supplies both
 paths and the anonymous equipment ID. Rebuild the controller to use this schema.
 Raw message logs are separate from this CSV filtering.
 
+### Temperature observations
+
+Get SetPoint and Get Temperature Offset run at startup and on events. The
+60-second loop still reads commodity and present temperature. The 30-second
+loop still reads operational state.
+
+- At startup the controller reads SetPoint and checks capability bit 3 for
+  Temperature Offset. A set bit enables current, Shed and Critical Peak
+  offset discovery. A clear bit skips automatic offset reads. An unavailable
+  bitmap permits one current-offset probe and success enables future reads.
+- An accepted Shed, Critical Peak, Grid Emergency, Load Up, Advanced Load Up,
+  power level, cycling, Run Normal or temperature SET schedules a paired
+  observation after 30 seconds. A targeted offset SET reads back that same
+  Basic DR code. The manual command `b` requests both current values.
+- Finite events also schedule a pair 30 seconds after predicted expiration.
+  Basic DR uses twice the square of the transmitted duration byte in seconds.
+  Basic values 0 and 255 and Advanced Load Up values 0 and 65535 have no
+  predicted end. Cycling uses nominal minutes and cannot predict random delays.
+  Replacement commands supersede pending event observations. Run Normal
+  replaces the pending expiration with one recovery observation.
+- The scheduler checks due work after scheduled commands. Serial traffic can
+  delay a read. Expiration is an observation and does not send Run Normal.
+  On `z`, the controller sends Run Normal and waits for its final readback
+  when accepted and at least one query is enabled. Plain `q` exits immediately
+  without this recovery sequence.
+
+In `cta_events.csv`, use `query_completed` and the event ID to follow a pair.
+The source identifies startup, post-command, predicted expiration or recovery.
+Temperature SET verification compares raw values and units. A change in the
+reported offset alone cannot establish whether a DR event was effective.
+
 ### Serial frame recording
 
 Reconfigure CMake and rebuild the controller to include the new library source.

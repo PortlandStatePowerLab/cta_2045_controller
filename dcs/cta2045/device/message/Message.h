@@ -108,6 +108,7 @@
 #include "../../message/ConvertEnums.h"
 
 #include <future>
+#include <vector>
 
 namespace cea2045
 {
@@ -135,6 +136,7 @@ struct ResponseCodes
 	bool hasIntermediateResponseCode;
 	unsigned char intermediateResponseCode;
 	unsigned char applicationNakReason;
+	std::vector<unsigned char> temperaturePayload;
 };
 
 class Message
@@ -155,7 +157,8 @@ public:
 			ResponseCode responseCode,
 			bool hasIntermediateResponseCode = false,
 			unsigned char intermediateResponseCode = 0,
-			unsigned char applicationNakReason = 0);
+			unsigned char applicationNakReason = 0,
+			const unsigned char* temperature = nullptr, unsigned length = 0);
 	// A status-only reply may belong to an earlier SET. Keep an error over a later ACK.
 	void rememberAmbiguousStatus(unsigned char code)
 	{
