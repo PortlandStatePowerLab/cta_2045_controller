@@ -8,9 +8,12 @@
 #include "CtaUtcClock.h"
 #include "IntermediateResponseCode.h"
 #include "PowerLevelInput.h"
+#include "PendingEventInput.h"
 #include "RelativePriceInput.h"
 #include "SetpointInput.h"
 #include "TierInput.h"
+#include "ActivationInput.h"
+#include "PreferenceInput.h"
 #include "TemperatureReadbacks.h"
 
 #include <easylogging++.h>
@@ -44,7 +47,7 @@ INITIALIZE_EASYLOGGINGPP
 #include <cta2045/linklayer/SerialFrameLog.h>
 
 bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
-void commodity_service_loop(TemperatureReadbacks& temperatures,
+void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	std::chrono::steady_clock::time_point nextUtcSync);
@@ -81,6 +84,8 @@ void performAdvancedLoadUpReadback(
 
 const char* scheduledCommandName(char cmd)
 {
+	if (cmd == 'n') return "pending_event_time";
+	if (cmd == 'N') return "pending_event_type";
 	switch (tolower(cmd))
 	{
 	case 'a': return "advanced_load_up";
@@ -97,6 +102,8 @@ const char* scheduledCommandName(char cmd)
 
 string scheduledCommandOpcode1(char cmd)
 {
+	if (cmd == 'n') return "24";
+	if (cmd == 'N') return "25";
 	switch (tolower(cmd))
 	{
 	case 'a': return "12";
@@ -186,6 +193,58 @@ static void reportOutsideCommunication(
 	}
 }
 
+static void serviceSimpleTimeSync(ICEA2045DeviceUCM& device, SimpleTimeSyncSchedule& schedule)
+{
+	tm local{};
+	bool manual = false;
+	const auto now = time(nullptr);
+	if (!schedule.take(now, local, manual))
+		return;
+
+	const char* source = manual ? "interactive" : "hourly";
+	string error;
+	time_t checked;
+	if (!synchronizedSystemTime(checked, error) || checked < now - local.tm_sec ||
+		checked >= now - local.tm_sec + 60)
+	{
+		if (error.empty()) error = "clock_changed";
+		LOG(WARNING) << "Simple Time Sync skipped: " << error;
+		logCtaEvent("command_skipped", "outbound", "simple_time_sync", "clock_unavailable",
+			"", error, "", source, "22");
+		return;
+	}
+
+	const string value = to_string((local.tm_wday << 5) | local.tm_hour);
+	const string details = "weekday=" + to_string(local.tm_wday) + ";local_hour=" +
+		to_string(local.tm_hour) + ";dst=" + to_string(local.tm_isdst);
+	logCtaEvent("command_sent", "outbound", "simple_time_sync", "pending",
+		value, details, "", source, "22", value);
+	try
+	{
+		const auto result = device.basicSimpleTimeSync(local.tm_wday, local.tm_hour).get();
+		const string status = responseCodeName(result.responesCode);
+		const bool appNak = result.responesCode == ResponseCode::APPLICATION_NAK;
+		const bool linkNak = result.responesCode == ResponseCode::NAK;
+		const string reason = appNak ? to_string(result.applicationNakReason) :
+			linkNak ? to_string(static_cast<int>(result.nak)) : "";
+		logCtaEvent("command_completed", "outbound", "simple_time_sync", status,
+			value, details, "", source, "22", value, reason);
+		LOG(INFO) << "Simple Time Sync " << details << " " << status;
+		if ((appNak && result.applicationNakReason == 1) ||
+			(linkNak && (result.nak == LinkLayerNakCode::REQUEST_NOT_SUPPORTED ||
+				result.nak == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE)))
+		{
+			schedule.unsupported();
+			LOG(INFO) << "Automatic Simple Time Sync disabled for this session";
+		}
+	}
+	catch (const exception& failure)
+	{
+		logCtaEvent("command_exception", "outbound", "simple_time_sync", "error",
+			value, failure.what(), "", source, "22", value);
+	}
+}
+
 static chrono::steady_clock::time_point syncUtcTime(ICEA2045DeviceUCM& device, const char* source)
 {
 	const auto attemptTime = chrono::steady_clock::now();
@@ -262,6 +321,141 @@ static bool parseDecimalByte(const string& token, unsigned char& value)
 		return false;
 	value = static_cast<unsigned char>(parsed);
 	return true;
+}
+
+static void sendPendingEvent(ICEA2045DeviceUCM& device, char cmd, const string& input,
+	const PendingEventInput& notice, const string& eventId, const string& source)
+{
+	const string name = scheduledCommandName(cmd);
+	const string opcode1 = scheduledCommandOpcode1(cmd);
+	const string opcode2 = to_string(notice.code);
+	logCtaEvent("command_sent", "outbound", name, "pending", input, notice.details,
+		eventId, source, opcode1, opcode2);
+	try
+	{
+		const auto result = cmd == 'n' ? device.basicPendingEventTime(notice.code).get()
+			: device.basicPendingEventType(notice.code).get();
+		const string status = responseCodeName(result.responesCode);
+		const string reason = result.responesCode == ResponseCode::APPLICATION_NAK
+			? to_string(result.applicationNakReason) : result.responesCode == ResponseCode::NAK
+			? to_string(static_cast<int>(result.nak)) : "";
+		logCtaEvent("command_completed", "outbound", name, status, input, notice.details,
+			eventId, source, opcode1, opcode2, reason);
+		cout << name << " " << notice.details << ": " << status;
+		if (!reason.empty()) cout << " (reason code " << reason << ')';
+		cout << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", name, "error", input, error.what(),
+			eventId, source, opcode1, opcode2);
+		cout << name << " failed: " << error.what() << endl;
+	}
+}
+
+static void sendGridGuidance(ICEA2045DeviceUCM& device, const string& input)
+{
+	unsigned char indicator = 0;
+	if (!parseDecimalByte(input, indicator) || indicator > 2)
+	{
+		cout << "Invalid guidance. No command sent." << endl;
+		return;
+	}
+	const char* descriptions[] = {"bad_time", "neutral", "preferred_time"};
+	const string argument = descriptions[indicator];
+	const string opcode2 = to_string(indicator);
+	logCtaEvent("command_sent", "outbound", "grid_guidance", "pending",
+		argument, "", "", "interactive", "12", opcode2);
+	try
+	{
+		const auto result = device.basicGridGuidance(indicator).get();
+		const string status = responseCodeName(result.responesCode);
+		const string reason = result.responesCode == ResponseCode::APPLICATION_NAK
+			? to_string(result.applicationNakReason) : result.responesCode == ResponseCode::NAK
+			? to_string(static_cast<int>(result.nak)) : "";
+		logCtaEvent("command_completed", "outbound", "grid_guidance", status,
+			argument, "", "", "interactive", "12", opcode2, reason);
+		cout << "Grid Guidance " << argument << ": " << status;
+		if (!reason.empty()) cout << " (reason code " << reason << ')';
+		cout << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("command_exception", "outbound", "grid_guidance", "error",
+			argument, error.what(), "", "interactive", "12", opcode2);
+		cout << "Grid Guidance failed: " << error.what() << endl;
+	}
+}
+
+static void preferenceCommand(ICEA2045DeviceUCM& device, const UserPreference& input)
+{
+	const bool setting = input.level >= 0;
+	const string command = setting ? "set_user_preference_level" : "get_user_preference_level";
+	const string opcode = setting ? "1" : "0";
+	const string type = to_string(input.type);
+	string details = setting ? "requested_level=" + to_string(input.level) : "";
+	logCtaEvent(setting ? "command_sent" : "query_sent", "outbound", command, "pending",
+		type, details, "", "interactive", "11", opcode);
+	try
+	{
+		const auto result = setting ? device.intermediateSetUserPreferenceLevel(input.type, input.level).get()
+			: device.intermediateGetUserPreferenceLevel(input.type).get();
+		const auto& reply = result.preference;
+		string outcome = responseCodeName(result.responesCode);
+		if (result.responesCode == ResponseCode::OK)
+		{
+			if (setting && input.level != reply.level) outcome = "level_mismatch";
+			details += (setting ? ";returned_level=" : "returned_level=") + to_string(reply.level);
+		}
+		logCtaEvent(setting ? "command_completed" : "query_completed", "outbound", command,
+			outcome, type, details, "", "interactive", "11", opcode,
+			result.responesCode == ResponseCode::NAK ? to_string(static_cast<int>(result.nak)) : "");
+		cout << command << " type=" << type << " " << outcome << " " << details << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent(setting ? "command_exception" : "query_exception", "outbound", command,
+			"error", type, error.what(), "", "interactive", "11", opcode);
+		cout << "Preference request failed: " << error.what() << endl;
+	}
+}
+
+static void activationCommand(ICEA2045DeviceUCM& device, bool setting, const ActivationInput& input)
+{
+	vector<unsigned char> key;
+	if (input.keyed && !readActivationKey(getenv("CTA_ACTIVATION_KEY_FILE"), key))
+	{
+		cout << "Expected a readable 1-32 byte CTA_ACTIVATION_KEY_FILE. No command sent." << endl;
+		return;
+	}
+	const string command = setting ? "set_activation_status" : "get_activation_status";
+	const string opcode = setting ? "1" : "0";
+	const string index = to_string(input.index);
+	const string details = setting ? "requested_status=" + to_string(input.status) : "";
+	logCtaEvent(setting ? "command_sent" : "query_sent", "outbound", command, "pending",
+		index, details, "", "interactive", "10", opcode);
+	try
+	{
+		const auto result = setting ? device.intermediateSetActivationStatus(input.index, input.status, key).get()
+			: device.intermediateGetActivationStatus(input.index).get();
+		const auto& reply = result.activation;
+		const string outcome = result.responesCode == ResponseCode::OK ?
+			reply.name() : responseCodeName(result.responesCode);
+		string observed = details;
+		if (reply.index >= 0)
+			observed += setting ? ";activation_response=" + to_string(reply.response)
+				: "activation_status=" + to_string(reply.status);
+		logCtaEvent(setting ? "command_completed" : "query_completed", "outbound", command,
+			outcome, index, observed, "", "interactive", "10", opcode,
+			result.responesCode == ResponseCode::NAK ? to_string(static_cast<int>(result.nak)) : "");
+		cout << command << " index=" << index << " " << outcome << " " << observed << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent(setting ? "command_exception" : "query_exception", "outbound", command,
+			"error", index, error.what(), "", "interactive", "10", opcode);
+		cout << "Activation request failed: " << error.what() << endl;
+	}
 }
 
 static void tierCommand(ICEA2045DeviceUCM& device, const TierValues* requested)
@@ -528,7 +722,8 @@ int main(int argc, char* argv[])
 	bool shutdown = false;
 	bool scheduleEnabled = false;
 	bool automaticOutsideComm = false;
-	const char* usage = "Usage: cta2045_controller [--schedule] [--outside-comm=manual|auto]";
+	bool hourlySimpleSync = true;
+	const char* usage = "Usage: cta2045_controller [--schedule] [--outside-comm=manual|auto] [--simple-time-sync=auto|manual]";
 	for (int index = 1; index < argc; ++index)
 	{
 		const string option(argv[index]);
@@ -538,6 +733,10 @@ int main(int argc, char* argv[])
 			automaticOutsideComm = true;
 		else if (option == "--outside-comm=manual")
 			automaticOutsideComm = false;
+		else if (option == "--simple-time-sync=manual")
+			hourlySimpleSync = false;
+		else if (option == "--simple-time-sync=auto")
+			hourlySimpleSync = true;
 		else if (option == "--help")
 		{
 			cout << usage << '\n';
@@ -649,9 +848,10 @@ int main(int argc, char* argv[])
 			  << (scheduleEnabled ? "enabled" : "disabled");
 	LOG(INFO) << "outside communication mode is "
 		<< (automaticOutsideComm ? "auto (4-minute refresh)" : "manual");
+	SimpleTimeSyncSchedule simpleSync(hourlySimpleSync);
 	std::atomic<bool> stopService(false);
 	std::thread commodity([&] {
-		commodity_service_loop(temperatures, device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
+		commodity_service_loop(temperatures, simpleSync, device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
 	});
 	bool reportedDisconnected = false;
     sleep(5);
@@ -661,6 +861,10 @@ int main(int argc, char* argv[])
 		cout<<"c- Critical Peak Event\n";
         cout<<"e- End shed/Normal\n";
         cout<<"g- Grid Emergency\n";
+        cout<<"G- Grid Guidance\n";
+        cout<<"h- Request Simple Time Sync on the hour\n";
+		cout<<"n- Pending Event Time\n";
+		cout<<"N- Pending Event Type or cancel notice\n";
         cout<<"l- Loadup\n";
         cout<<"o- Outside Communication\n";
 		cout<<"p- Request power level\n";
@@ -673,6 +877,10 @@ int main(int argc, char* argv[])
 		cout<<"Y- Terminate autonomous cycling\n";
 		cout<<"t- Get present temperature\n";
 		cout<<"b- Read temperature setpoints and current offset\n";
+		cout<<"m- Get User Preference Level\n";
+		cout<<"M- Set User Preference Level\n";
+		cout<<"d- Get Activation Status\n";
+		cout<<"D- Set Activation Status (authorized use only)\n";
 		cout<<"k- Get Tier\n";
 		cout<<"K- Set Tier\n";
 		cout<<"i- Get SGD efficiency level\n";
@@ -733,6 +941,38 @@ int main(int argc, char* argv[])
 				cout << "Querying operational state after END SHED..." << endl;
 				device->basicQueryOperationalState().get();
 				break;
+
+			case 'n':
+			case 'N':
+			{
+				cout << (c == 'n' ? "Seconds until event (0 or unknown if unspecified): " :
+					"Event type (1=Shed, 6=Power Level, 10=Critical Peak, 11=Grid Emergency, "
+					"23=Load Up, 2=cancel notice): ");
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				PendingEventInput notice;
+				if (!parsePendingEvent(c, input, notice))
+				{
+					cout << "Invalid pending event. No command sent." << endl;
+					break;
+				}
+				sendPendingEvent(*device, c, input, notice, "", "interactive");
+				break;
+			}
+
+			case 'h':
+				simpleSync.request();
+				cout << "Simple Time Sync requested for the next available local hour boundary." << endl;
+				break;
+
+			case 'G':
+			{
+				cout << "Time to use energy (0=bad, 1=neutral, 2=preferred): ";
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				sendGridGuidance(*device, input);
+				break;
+			}
 
 			case 'g':
 				cout << "Sending GRID EMERGENCY..." << endl;
@@ -971,6 +1211,46 @@ int main(int argc, char* argv[])
 				break;
 			}
 
+			case 'm':
+			case 'M':
+			{
+				const bool setting = c == 'M';
+				cout << "Type 0=demand reduction, 1=energy reduction, 128-255=manufacturer-specific.\n";
+				cout << (setting ? "Enter type and level (0-10 low to high, or 0-255 for manufacturer types): "
+					: "Enter type: ");
+				string line;
+				if (!getline(cin, line)) { shutdown = true; break; }
+				UserPreference input;
+				if (!parsePreferenceInput(line, setting, input))
+				{
+					cout << "Invalid preference input. No command sent." << endl;
+					break;
+				}
+				preferenceCommand(*device, input);
+				break;
+			}
+			case 'd':
+			case 'D':
+			{
+				const bool setting = c == 'D';
+				cout << "Activation index 0=enrollment, 128-255=manufacturer-specific.\n";
+				if (setting)
+					cout << "Authorized use only. Enter index and status (0=deactivate, 1=activate, "
+						"128-255=manufacturer-specific). Append the word key to use CTA_ACTIVATION_KEY_FILE. "
+						"Do not type the key.\n";
+				else
+					cout << "Enter index.\n";
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				ActivationInput request;
+				if (!parseActivationInput(input, setting, request))
+				{
+					cout << "Invalid activation input. No command sent." << endl;
+					break;
+				}
+				activationCommand(*device, setting, request);
+				break;
+			}
 			case 'k':
 				tierCommand(*device, nullptr);
 				break;
@@ -1174,7 +1454,7 @@ bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int 
 }
 
 
-void commodity_service_loop(TemperatureReadbacks& temperatures,
+void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	chrono::steady_clock::time_point nextUtcSync){
@@ -1200,6 +1480,7 @@ void commodity_service_loop(TemperatureReadbacks& temperatures,
     };
     while (!stop)
     {
+	serviceSimpleTimeSync(*dev, simpleSync);
 	refreshOutsideCommunication();
 	if (scheduleEnabled)
 	{
@@ -1240,6 +1521,8 @@ void commodity_service_loop(TemperatureReadbacks& temperatures,
 	    trim(unitsText);
 	    trim(efficiencyText);
 
+	    const bool pendingNotice = commandText == "n" || commandText == "N";
+	    PendingEventInput notice;
 	    time_t t;
 	    unsigned long argumentValue = 0;
 	    unsigned long advancedValue = 0;
@@ -1252,7 +1535,13 @@ void commodity_service_loop(TemperatureReadbacks& temperatures,
 	        if (timestampEnd != timestampText.size())
 	            throw invalid_argument("timestamp contains unexpected characters");
 	        t = static_cast<time_t>(timestampValue);
-	        if (!argumentText.empty())
+	        if (pendingNotice)
+	        {
+	            if (!parsePendingEvent(commandText[0], argumentText, notice) ||
+	                !valueText.empty() || !unitsText.empty() || !efficiencyText.empty())
+	                throw invalid_argument("invalid pending notice");
+	        }
+	        else if (!argumentText.empty())
 	        {
 	            size_t argumentEnd = 0;
 	            argumentValue = stoul(argumentText, &argumentEnd);
@@ -1289,7 +1578,7 @@ void commodity_service_loop(TemperatureReadbacks& temperatures,
 	        continue;
 	    }
 
-	    if (commandText.size() != 1 || string("aselgcov").find(commandText[0]) == string::npos)
+	    if (commandText.size() != 1 || string("aselgcovnN").find(commandText[0]) == string::npos)
 	    {
 	        LOG(ERROR) << "invalid schedule command retained: " << line;
 	        lines += line + "\n";
@@ -1326,9 +1615,15 @@ void commodity_service_loop(TemperatureReadbacks& temperatures,
 		{
 		    // passed & should act on it
 		    scheduleChanged = true;
-		    cout<<t<<','<<cmd<<','<<argumentValue<<" (PASSED!)\n";
+		    cout<<t<<','<<cmd<<','<<argumentText<<" (PASSED!)\n";
 		    try
 		    {
+		    // Notices never execute the event or schedule temperature readbacks.
+		    if (pendingNotice)
+		    {
+		        sendPendingEvent(*dev, cmd, argumentText, notice, eventId, "schedule");
+		        continue;
+		    }
 		    const bool shouldScheduleReadback = perform_command(temperatures,
 		        cmd,
 		        static_cast<unsigned int>(argumentValue),

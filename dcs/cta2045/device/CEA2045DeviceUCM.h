@@ -127,6 +127,11 @@ public:
 
 	virtual ~CEA2045DeviceUCM();
 
+	std::future<ResponseCodes> intermediateGetUserPreferenceLevel(unsigned type) override;
+	std::future<ResponseCodes> intermediateSetUserPreferenceLevel(unsigned type, unsigned level) override;
+	std::future<ResponseCodes> intermediateGetActivationStatus(unsigned index) override;
+	std::future<ResponseCodes> intermediateSetActivationStatus(unsigned index, unsigned status,
+		const std::vector<unsigned char>& key = {}) override;
 	std::future<ResponseCodes> intermediateGetTier() override;
 	std::future<ResponseCodes> intermediateSetTier(const TierValues& tier) override;
 	std::future<ResponseCodes> intermediateGetSgdEfficiencyLevel() override;
@@ -173,6 +178,10 @@ public:
 	);
 	std::future<ResponseCodes> basicCriticalPeakEvent(unsigned char eventDuration);
 	std::future<ResponseCodes> basicEndShed(unsigned char durationToNextEvent);
+	std::future<ResponseCodes> basicPendingEventTime(unsigned char durationCode) override;
+	std::future<ResponseCodes> basicPendingEventType(unsigned char opcode) override;
+	std::future<ResponseCodes> basicSimpleTimeSync(unsigned weekday, unsigned hour) override;
+	std::future<ResponseCodes> basicGridGuidance(unsigned char indicator) override;
 	std::future<ResponseCodes> basicGridEmergency(unsigned char eventDuration);
 	std::future<ResponseCodes> basicLoadUp(unsigned char eventDuration);
 	std::future<ResponseCodes> basicOutsideCommConnectionStatus(OutsideCommuncatonStatusCode code);

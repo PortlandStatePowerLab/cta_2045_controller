@@ -129,7 +129,21 @@ bool encodeCtaUtcTime(std::time_t now, std::istream& leapTable, CtaUtcTime& resu
 	return true;
 }
 
-bool readSystemCtaUtcTime(CtaUtcTime& result, std::string& error)
+bool SimpleTimeSyncSchedule::take(std::time_t now, std::tm& local, bool& manual)
+{
+	// The first scheduler pass during minute zero represents the local hour.
+	// Epoch seconds distinguish the two occurrences of a repeated DST hour.
+	if ((!automatic && !requested) || now < 0 || !localtime_r(&now, &local) || local.tm_min != 0)
+		return false;
+	const auto boundary = now - local.tm_sec;
+	if (boundary == lastBoundary)
+		return false;
+	lastBoundary = boundary;
+	manual = requested.exchange(false);
+	return true;
+}
+
+bool synchronizedSystemTime(std::time_t& now, std::string& error)
 {
 	struct timex clockStatus{};
 	const int state = adjtimex(&clockStatus);
@@ -144,11 +158,21 @@ bool readSystemCtaUtcTime(CtaUtcTime& result, std::string& error)
 		return false;
 	}
 
+	now = clockStatus.time.tv_sec;
+	error.clear();
+	return true;
+}
+
+bool readSystemCtaUtcTime(CtaUtcTime& result, std::string& error)
+{
+	std::time_t now;
+	if (!synchronizedSystemTime(now, error))
+		return false;
 	std::ifstream leapTable("/usr/share/zoneinfo/leap-seconds.list");
 	if (!leapTable)
 	{
 		error = "leap_second_table_unavailable";
 		return false;
 	}
-	return encodeCtaUtcTime(clockStatus.time.tv_sec, leapTable, result, error);
+	return encodeCtaUtcTime(now, leapTable, result, error);
 }

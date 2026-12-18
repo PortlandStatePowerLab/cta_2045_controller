@@ -124,12 +124,24 @@ Intermediate::Intermediate(MessageCode messageCode, unsigned char opCode1, unsig
 Intermediate::Intermediate(MessageCode messageCode, unsigned char opCode1,
         unsigned char opCode2, unsigned char argument) : Intermediate(messageCode, opCode1, opCode2)
 {
-    m_hasArgument = true;
+    encodeArguments(argument, 0, 1);
+}
+
+Intermediate::Intermediate(MessageCode messageCode, unsigned char opCode1, unsigned char opCode2,
+        unsigned char first, unsigned char second) : Intermediate(messageCode, opCode1, opCode2)
+{
+    encodeArguments(first, second, 2);
+}
+
+void Intermediate::encodeArguments(unsigned char first, unsigned char second, unsigned count)
+{
     std::memcpy(m_extended, &m_msg, 6);
-    m_extended[2] = 0; m_extended[3] = 3;
-    m_extended[6] = argument;
-    const unsigned short checksum = Checksum::calculate(m_extended, 7);
-    std::memcpy(m_extended + 7, &checksum, 2);
+    m_extended[3] = static_cast<unsigned char>(2 + count);
+    m_extended[6] = first;
+    if (count == 2) m_extended[7] = second;
+    const auto checksum = Checksum::calculate(m_extended, 6 + count);
+    std::memcpy(m_extended + 6 + count, &checksum, sizeof(checksum));
+    m_extendedSize = 8 + count;
 }
 
 Intermediate::~Intermediate()
@@ -140,14 +152,14 @@ Intermediate::~Intermediate()
 
 int Intermediate::getNumBytes()
 {
-	return m_hasArgument ? sizeof(m_extended) : sizeof(m_msg);
+	return m_extendedSize ? m_extendedSize : sizeof(m_msg);
 }
 
 //======================================================================================
 
 unsigned char *Intermediate::getBuffer()
 {
-	return m_hasArgument ? m_extended : (unsigned char *)&m_msg;
+	return m_extendedSize ? m_extended : (unsigned char *)&m_msg;
 }
 
 } /* namespace cea2045 */

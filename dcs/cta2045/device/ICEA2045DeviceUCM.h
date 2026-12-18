@@ -105,6 +105,7 @@
 #define CEA2045_CEA2045_DEVICE_ICEA2045DEVICEUCM_H_
 
 #include <future>
+#include <vector>
 
 namespace cea2045
 {
@@ -127,6 +128,11 @@ public:
 	virtual std::future<ResponseCodes> querySuportDataLinkMessages() = 0;
 	virtual std::future<ResponseCodes> querySuportIntermediateMessages() = 0;
 
+	virtual std::future<ResponseCodes> intermediateGetUserPreferenceLevel(unsigned type) = 0;
+	virtual std::future<ResponseCodes> intermediateSetUserPreferenceLevel(unsigned type, unsigned level) = 0;
+	virtual std::future<ResponseCodes> intermediateGetActivationStatus(unsigned index) = 0;
+	virtual std::future<ResponseCodes> intermediateSetActivationStatus(unsigned index, unsigned status,
+		const std::vector<unsigned char>& key = {}) = 0;
 	virtual std::future<ResponseCodes> intermediateGetTier() = 0;
 	virtual std::future<ResponseCodes> intermediateSetTier(const TierValues& tier) = 0;
 	virtual std::future<ResponseCodes> intermediateGetSgdEfficiencyLevel() = 0;
@@ -174,6 +180,10 @@ public:
 
 	virtual std::future<ResponseCodes> basicCriticalPeakEvent(unsigned char eventDuration) = 0;
 	virtual std::future<ResponseCodes> basicEndShed(unsigned char durationToNextEvent) = 0;
+	virtual std::future<ResponseCodes> basicPendingEventTime(unsigned char durationCode) = 0;
+	virtual std::future<ResponseCodes> basicPendingEventType(unsigned char opcode) = 0;
+	virtual std::future<ResponseCodes> basicSimpleTimeSync(unsigned weekday, unsigned hour) = 0;
+	virtual std::future<ResponseCodes> basicGridGuidance(unsigned char indicator) = 0;
 	virtual std::future<ResponseCodes> basicGridEmergency(unsigned char eventDuration) = 0;
 	virtual std::future<ResponseCodes> basicLoadUp(unsigned char eventDuration) = 0;
 	virtual std::future<ResponseCodes> basicOutsideCommConnectionStatus(OutsideCommuncatonStatusCode code) = 0;

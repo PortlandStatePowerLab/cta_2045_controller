@@ -103,6 +103,8 @@
 
 #include "ProcessMessageUCM.h"
 #include "../message/TierValues.h"
+#include "../message/ActivationReply.h"
+#include "../message/UserPreference.h"
 #include "../util/Checksum.h"
 #include <cstring>
 
@@ -282,6 +284,18 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 			linkLayer->sendLinkLayerAck();
 			return length == 3 || length == 9;
 		}
+
+		case IntermediateTypeCode::GET_USER_PREFERENCE_LEVEL_RESPONSE:
+		case IntermediateTypeCode::SET_USER_PREFERENCE_LEVEL_RESPONSE:
+			linkLayer->sendLinkLayerAck();
+			m_ucm->processPreferenceReply(payload, length);
+			return length == 4 && UserPreference::valid(payload[2], payload[3]);
+
+		case IntermediateTypeCode::GET_ACTIVATION_STATUS_RESPONSE:
+		case IntermediateTypeCode::SET_ACTIVATION_STATUS_RESPONSE:
+			linkLayer->sendLinkLayerAck();
+			m_ucm->processActivationReply(payload, length);
+			return ActivationReply::decode(payload, length).valid();
 
 		case IntermediateTypeCode::GET_SET_TIER_RESPONSE:
 		{

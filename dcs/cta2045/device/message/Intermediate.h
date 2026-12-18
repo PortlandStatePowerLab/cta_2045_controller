@@ -114,12 +114,15 @@ class Intermediate : public Message
 {
 private:
 	cea2045Intermediate m_msg;
-    unsigned char m_extended[9] = {};
-    bool m_hasArgument = false;
+    unsigned char m_extended[10] = {};
+    int m_extendedSize = 0;
+    void encodeArguments(unsigned char first, unsigned char second, unsigned count);
 
 public:
 	Intermediate(MessageCode messageCode, unsigned char opCode1, unsigned char opCode2);
 	Intermediate(MessageCode messageCode, unsigned char opCode1, unsigned char opCode2, unsigned char argument);
+	Intermediate(MessageCode messageCode, unsigned char opCode1, unsigned char opCode2,
+		unsigned char first, unsigned char second);
 	virtual ~Intermediate();
 
 	virtual int getNumBytes();

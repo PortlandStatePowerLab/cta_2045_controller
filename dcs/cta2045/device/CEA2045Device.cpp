@@ -218,6 +218,29 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
 	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
 	const auto requestCode = response->getMessageCode();
+	const auto preferenceGet = static_cast<unsigned>(IntermediateTypeCode::GET_USER_PREFERENCE_LEVEL_RESPONSE);
+	const auto preferenceSet = static_cast<unsigned>(IntermediateTypeCode::SET_USER_PREFERENCE_LEVEL_RESPONSE);
+	const auto expectedPreference = requestCode == MessageCode::GET_USER_PREFERENCE_LEVEL_REQUEST ? preferenceGet :
+		requestCode == MessageCode::SET_USER_PREFERENCE_LEVEL_REQUEST ? preferenceSet : 0;
+	const auto activationGet = static_cast<unsigned>(IntermediateTypeCode::GET_ACTIVATION_STATUS_RESPONSE);
+	const auto activationSet = static_cast<unsigned>(IntermediateTypeCode::SET_ACTIVATION_STATUS_RESPONSE);
+	const auto expectedActivation = requestCode == MessageCode::GET_ACTIVATION_STATUS_REQUEST ? activationGet :
+		requestCode == MessageCode::SET_ACTIVATION_STATUS_REQUEST ? activationSet : 0;
+	// Both families identify the requested index/type in byte 3, not a response code.
+	const auto indexedReply = expectedPreference ? expectedPreference : expectedActivation;
+	if (indexedReply || intermediateOpcode == activationGet || intermediateOpcode == activationSet ||
+		intermediateOpcode == preferenceGet || intermediateOpcode == preferenceSet)
+	{
+		processRequest(messageHeader);
+		if (intermediateOpcode != indexedReply ||
+			(length >= 3 && payload[2] != response->getBuffer()[6]))
+			return false;
+		if (expectedPreference)
+			response->setPreferenceResponse(UserPreference::decode(payload, length));
+		else
+			response->setActivationResponse(ActivationReply::decode(payload, length));
+		return true;
+	}
 	const bool getTier = requestCode == MessageCode::GET_TIER_REQUEST;
 	const bool setTier = requestCode == MessageCode::SET_TIER_REQUEST;
 	const bool tierReply = intermediateOpcode == static_cast<unsigned int>(IntermediateTypeCode::GET_SET_TIER_RESPONSE);

@@ -9,6 +9,8 @@
 
 #include "UCMImpl.h"
 #include "TierInput.h"
+#include <cta2045/message/ActivationReply.h>
+#include <cta2045/message/UserPreference.h>
 #include "CtaUtcClock.h"
 #include "CtaEventLog.h"
 #include "CtaRawMessageLog.h"
@@ -170,6 +172,10 @@ const char* messageCodeName(cea2045::MessageCode code)
 		return "run_normal";
 	case cea2045::MessageCode::BASIC_SHED_REQUEST:
 		return "shed";
+	case cea2045::MessageCode::BASIC_PENDING_EVENT_TIME_REQUEST: return "pending_event_time";
+	case cea2045::MessageCode::BASIC_PENDING_EVENT_TYPE_REQUEST: return "pending_event_type";
+	case cea2045::MessageCode::BASIC_SIMPLE_TIME_SYNC_REQUEST: return "simple_time_sync";
+	case cea2045::MessageCode::BASIC_GRID_GUIDANCE_REQUEST: return "grid_guidance";
 	case cea2045::MessageCode::BASIC_GRID_EMERGENCY_REQUEST:
 		return "grid_emergency";
 	case cea2045::MessageCode::BASIC_LOAD_UP_REQUEST:
@@ -192,6 +198,10 @@ const char* messageCodeName(cea2045::MessageCode code)
 		return "get_sgd_efficiency_level";
 	case cea2045::MessageCode::SET_SGD_EFFICIENCY_LEVEL:
 		return "set_sgd_efficiency_level";
+	case cea2045::MessageCode::GET_USER_PREFERENCE_LEVEL_REQUEST: return "get_user_preference_level";
+	case cea2045::MessageCode::SET_USER_PREFERENCE_LEVEL_REQUEST: return "set_user_preference_level";
+	case cea2045::MessageCode::GET_ACTIVATION_STATUS_REQUEST: return "get_activation_status";
+	case cea2045::MessageCode::SET_ACTIVATION_STATUS_REQUEST: return "set_activation_status";
 	case cea2045::MessageCode::GET_TIER_REQUEST: return "get_tier";
 	case cea2045::MessageCode::SET_TIER_REQUEST: return "set_tier";
 	case cea2045::MessageCode::DEVICE_INFORMATION_REQUEST:
@@ -235,6 +245,10 @@ const char* basicOpcodeName(unsigned char opcode)
 	case TIME_REMAINING_PRICE: return "time_remaining_in_price_period";
 	case CPP: return "critical_peak";
 	case GRID_EMERGENCY: return "grid_emergency";
+	case GRID_GUIDANCE: return "grid_guidance";
+	case PENDING_EVENT_TIME: return "pending_event_time";
+	case PENDING_EVENT_TYPE: return "pending_event_type";
+	case SIMPLE_TIME_SYNC: return "simple_time_sync";
 	case COMM_STATUS: return "outside_communication";
 	case CUST_OVERRIDE: return "customer_override";
 	case OPER_STATE_REQ: return "query_operational_state";
@@ -254,6 +268,10 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_END_SHED_REQUEST: return "2";
 	case cea2045::MessageCode::BASIC_SHED_REQUEST: return "1";
 	case cea2045::MessageCode::BASIC_GRID_EMERGENCY_REQUEST: return "11";
+	case cea2045::MessageCode::BASIC_GRID_GUIDANCE_REQUEST: return "12";
+	case cea2045::MessageCode::BASIC_PENDING_EVENT_TIME_REQUEST: return "24";
+	case cea2045::MessageCode::BASIC_PENDING_EVENT_TYPE_REQUEST: return "25";
+	case cea2045::MessageCode::BASIC_SIMPLE_TIME_SYNC_REQUEST: return "22";
 	case cea2045::MessageCode::BASIC_LOAD_UP_REQUEST: return "23";
 	case cea2045::MessageCode::BASIC_OUTSIDE_COMM_CONNECTION_STATUS_MESSAGE: return "14";
 	case cea2045::MessageCode::BASIC_QUERY_OPERATIONAL_STATE_REQUEST: return "18";
@@ -265,6 +283,10 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::GET_SGD_EFFICIENCY_LEVEL:
 	case cea2045::MessageCode::SET_SGD_EFFICIENCY_LEVEL:
 	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST: return "1";
+	case cea2045::MessageCode::GET_USER_PREFERENCE_LEVEL_REQUEST:
+	case cea2045::MessageCode::SET_USER_PREFERENCE_LEVEL_REQUEST: return "11";
+	case cea2045::MessageCode::GET_ACTIVATION_STATUS_REQUEST:
+	case cea2045::MessageCode::SET_ACTIVATION_STATUS_REQUEST: return "10";
 	case cea2045::MessageCode::GET_TIER_REQUEST:
 	case cea2045::MessageCode::SET_TIER_REQUEST: return "3";
 	case cea2045::MessageCode::SET_UTC_TIME_REQUEST: return "2";
@@ -825,6 +847,34 @@ void UCMImpl::processSetAdvancedLoadUpResponse(
 }
 
 //======================================================================================
+
+void UCMImpl::processPreferenceReply(const unsigned char* payload, unsigned short length)
+{
+	const string command = payload[1] == 0x81 ? "set_user_preference_level" : "get_user_preference_level";
+	logCtaRawMessage("inbound", command + "_reply", payload, length);
+	const auto reply = cea2045::UserPreference::decode(payload, length);
+	const string status = cea2045::UserPreference::valid(reply.type, reply.level) ? "received" : "invalid_response";
+	const string details = length == 4 ? "type=" + to_string(reply.type) + ";level=" + to_string(reply.level)
+		: "payload_length=" + to_string(length);
+	LOG(INFO) << command << " " << status << " " << details;
+	logCtaEvent("intermediate_response", "inbound", command, status,
+		length == 4 ? to_string(reply.type) : "", details, "", "device_response", "11", to_string(payload[1]));
+}
+
+void UCMImpl::processActivationReply(const unsigned char* payload, unsigned short length)
+{
+	const bool setting = payload[1] == 0x81;
+	const auto reply = cea2045::ActivationReply::decode(payload, length);
+	const string command = setting ? "set_activation_status" : "get_activation_status";
+	if (length == 4)
+		logCtaRawMessage("inbound", command + "_reply", payload, length);
+	const string details = length == 4 ? "index=" + to_string(reply.index) +
+		(setting ? ";activation_response=" : ";activation_status=") + to_string(payload[3])
+		: "payload_length=" + to_string(length);
+	LOG(INFO) << command << " " << details << " " << reply.name();
+	logCtaEvent("intermediate_response", "inbound", command, reply.name(), "",
+		details, "", "device_response", "10", to_string(payload[1]));
+}
 
 void UCMImpl::processTierReply(const unsigned char* payload, unsigned short length)
 {

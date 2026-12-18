@@ -107,6 +107,8 @@
 #include "../../util/Checksum.h"
 #include "../../message/ConvertEnums.h"
 #include "../../message/TierValues.h"
+#include "../../message/ActivationReply.h"
+#include "../../message/UserPreference.h"
 
 #include <future>
 #include <vector>
@@ -140,6 +142,8 @@ struct ResponseCodes
 	unsigned char intermediateResponseCode;
 	unsigned char applicationNakReason;
 	std::vector<unsigned char> temperaturePayload;
+	UserPreference preference;
+	ActivationReply activation;
 	TierValues tier;
 	int efficiencyLevel = -1; // Present only for a successful SGD efficiency GET.
 };
@@ -171,6 +175,8 @@ public:
 			m_ambiguousStatus = code;
 	}
 	int ambiguousStatus() const { return m_ambiguousStatus; }
+	void setPreferenceResponse(const UserPreference& reply);
+	void setActivationResponse(const ActivationReply& reply);
 	void setTierResponse(const TierValues& tier);
 	void setEfficiencyLevel(unsigned char level);
 	void setResponseCodeNak(LinkLayerNakCode nak);

@@ -27,6 +27,8 @@ struct Frame {
     std::string status;
     std::vector<unsigned char> bytes;
     int requested;
+    bool keyed;
+    bool originalChecksumValid;
 };
 
 std::string timestamp(Clock::time_point time)
@@ -75,7 +77,7 @@ void writeFrame(std::ostream& out, const Frame& f, bool& maskDiscarded)
         value << std::uppercase << std::hex << std::setfill('0');
         for (size_t i = start; i < end && i < n; ++i) {
             if (i != start) value << ' ';
-            if (privateBytes && i >= privateStart && i < privateEnd)
+            if ((privateBytes && i >= privateStart && i < privateEnd) || (f.keyed && i >= 8))
                 value << "XX";
             else
                 value << std::setw(2) << unsigned(b[i]);
@@ -88,9 +90,9 @@ void writeFrame(std::ostream& out, const Frame& f, bool& maskDiscarded)
         << ',' << (header ? std::to_string(length) : "") << ','
         << (end >= 5 ? hex(4, 5) : "") << ',' << (end >= 6 ? hex(5, 6) : "") << ','
         << hex(4, end) << ',' << (full ? hex(n - 2, n) : "") << ','
-        << (full ? (Checksum::validate(b.data(), n) ? "true" : "false") : "") << ','
+        << (full ? ((f.keyed ? f.originalChecksumValid : Checksum::validate(b.data(), n)) ? "true" : "false") : "") << ','
         << n << ',' << hex(0, n) << ',' << f.status << ','
-        << (f.tx ? std::to_string(f.requested) : "") << ',' << (privateBytes ? "true" : "false") << '\n';
+        << (f.tx ? std::to_string(f.requested) : "") << ',' << (privateBytes || f.keyed ? "true" : "false") << '\n';
 }
 
 // Keep filesystem writes off the serial thread, including the time-critical ACK path.
@@ -170,7 +172,13 @@ public:
             std::cerr << "Serial frame recording stopped: write queue full at sequence " << sequence << '\n';
             return;
         }
-        queue.push_back({Clock::now(), ++sequence, tx, status, {bytes, bytes + count}, requested});
+        // Keep activation keys and their checksum out of the queue and both hex columns.
+        const bool keyed = count > 8 && bytes[0] == 8 && bytes[1] == 2 &&
+            bytes[4] == 0x0A && bytes[5] == 1 && (bytes[2] != 0 || bytes[3] > 4);
+        const unsigned visible = keyed ? 8 : count;
+        queue.push_back({Clock::now(), ++sequence, tx, status, {bytes, bytes + visible}, requested,
+            keyed, keyed && Checksum::validate(bytes, count)});
+        if (keyed) queue.back().bytes.resize(count);
         ready.notify_one();
     }
 };

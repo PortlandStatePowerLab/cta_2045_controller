@@ -140,6 +140,25 @@ void Message::setResponseCode(
 
 //======================================================================================
 
+void Message::setPreferenceResponse(const UserPreference& reply)
+{
+	ResponseCodes result{};
+	result.responesCode = UserPreference::valid(reply.type, reply.level)
+		? ResponseCode::OK : ResponseCode::INVALID_RESPONSE;
+	result.nak = LinkLayerNakCode::NONE;
+	result.preference = reply;
+	m_promise.set_value(result);
+}
+
+void Message::setActivationResponse(const ActivationReply& reply)
+{
+	ResponseCodes result{};
+	result.responesCode = reply.valid() ? ResponseCode::OK : ResponseCode::INVALID_RESPONSE;
+	result.nak = LinkLayerNakCode::NONE;
+	result.activation = reply;
+	m_promise.set_value(result);
+}
+
 void Message::setTierResponse(const TierValues& tier)
 {
 	ResponseCodes result{};

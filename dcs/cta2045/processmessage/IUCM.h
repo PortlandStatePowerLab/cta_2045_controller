@@ -140,6 +140,8 @@ public:
 	virtual void processRawSetpointsReply(const unsigned char* payload, unsigned short length) {}
 	virtual void processStartCyclingResponse(cea2045IntermediateResponse *message) = 0;
 	virtual void processTerminateCyclingResponse(cea2045IntermediateResponse *message) = 0;
+	virtual void processPreferenceReply(const unsigned char*, unsigned short) {}
+	virtual void processActivationReply(const unsigned char*, unsigned short) {}
 	virtual void processTierReply(const unsigned char*, unsigned short) {}
 	virtual void processEfficiencyReply(const unsigned char*, unsigned short) {}
 	virtual void processAmbiguousLoadUpStatus(const unsigned char*) {}

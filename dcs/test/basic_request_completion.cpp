@@ -19,8 +19,11 @@
 #include "controller/UCMImpl.h"
 #include "controller/TemperatureReadbacks.h"
 #include "controller/TierInput.h"
+#include "controller/ActivationInput.h"
+#include "controller/PreferenceInput.h"
 #include "controller/CtaUtcClock.h"
 #include "controller/PowerLevelInput.h"
+#include "controller/PendingEventInput.h"
 #include "controller/RelativePriceInput.h"
 #include "unit/linklayer/LinkLayerMock.h"
 #include "unit/linklayer/ProcessMessageMock.h"
@@ -359,6 +362,104 @@ static void checkSerialFrameRecovery()
     assert(port.sent.size() == 2 && port.sent.back() == linkAck);
 }
 
+static void checkPendingEvents()
+{
+    PendingEventInput notice;
+    assert(parsePendingEvent('n', "unknown", notice) && notice.code == 0);
+    assert(parsePendingEvent('n', "0", notice) && notice.code == 0);
+    assert(parsePendingEvent('n', "1", notice) && notice.code == 1);
+    assert(parsePendingEvent('n', "200", notice) && notice.code == 10);
+    assert(parsePendingEvent('n', "201", notice) && notice.code == 11);
+    assert(parsePendingEvent('n', "129032", notice) && notice.code == 254);
+    assert(parsePendingEvent('n', "129033", notice) && notice.code == 255);
+    for (const char* bad : {"", "-1", "1.5", "4294967296", "1 2", "cancel"})
+        assert(!parsePendingEvent('n', bad, notice));
+    for (const char* bad : {"0", "3", "12", "24", "25", "26", "257", "unknown"})
+        assert(!parsePendingEvent('N', bad, notice));
+
+    setenv("CTA_EVENT_LOG_PATH", "pending_events.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    auto send = [&](char cmd, const char* input, const Bytes& expected, const Bytes& reply) {
+        assert(parsePendingEvent(cmd, input, notice));
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        const auto frame = makeFrame(8, 1, reply);
+        port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        auto result = cmd == 'n' ? device.basicPendingEventTime(notice.code)
+                                 : device.basicPendingEventType(notice.code);
+        device.processNextRequest();
+        assert(port.sent.size() == 2 && port.sent.front() == makeFrame(8, 1, expected));
+        return result.get();
+    };
+    assert(send('n', "600", {0x18, 18}, {APP_ACK, 0x18}).responesCode == ResponseCode::OK);
+    assert(send('n', "unknown", {0x18, 0}, {APP_ACK, 0x19}).responesCode == ResponseCode::TIMEOUT);
+    for (unsigned char code : {SHED, END_SHED, POWER_LEVEL, CPP, GRID_EMERGENCY, LOADUP})
+        assert(send('N', std::to_string(code).c_str(), {0x19, code}, {APP_ACK, 0x19}).responesCode == ResponseCode::OK);
+    assert(send('N', "cancel", {0x19, 2}, {APP_ACK, END_SHED}).responesCode == ResponseCode::TIMEOUT);
+    auto nak = send('N', "1", {0x19, 1}, {APP_NAK, 2});
+    assert(nak.responesCode == ResponseCode::APPLICATION_NAK && nak.applicationNakReason == 2);
+    bool invalid = false;
+    try { device.basicPendingEventType(0x1A); }
+    catch (const std::invalid_argument&) { invalid = true; }
+    assert(invalid);
+    std::ifstream file("pending_events.csv");
+    std::ostringstream events;
+    events << file.rdbuf();
+    assert(events.str().find(",application_ack,inbound,pending_event_time,ack,") != std::string::npos);
+    assert(events.str().find(",application_ack,inbound,pending_event_type,ack,") != std::string::npos);
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
+static void checkGridGuidance()
+{
+    setenv("CTA_EVENT_LOG_PATH", "guidance_events.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    const auto exchangeGuidance = [&](unsigned char indicator, std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(8, 1, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        auto result = device.basicGridGuidance(indicator);
+        device.processNextRequest();
+        assert(port.sent.front() == makeFrame(8, 1, {0x0C, indicator}));
+        return result.get();
+    };
+    for (unsigned char indicator = 0; indicator <= 2; ++indicator)
+        assert(exchangeGuidance(indicator, {{APP_ACK, 0x0C}}).responesCode == ResponseCode::OK);
+    assert(exchangeGuidance(1, {{APP_ACK, GRID_EMERGENCY}}).responesCode == ResponseCode::TIMEOUT);
+    const auto rejected = exchangeGuidance(2, {{APP_ACK, GRID_EMERGENCY}, {APP_NAK, 1}});
+    assert(rejected.responesCode == ResponseCode::APPLICATION_NAK && rejected.applicationNakReason == 1);
+    port.replyOnSend = {0x15, 7};
+    auto linkReject = device.basicGridGuidance(0);
+    device.processNextRequest();
+    assert(linkReject.get().responesCode == ResponseCode::NAK);
+    for (unsigned indicator = 3; indicator <= 255; ++indicator)
+    {
+        bool invalid = false;
+        try { device.basicGridGuidance(static_cast<unsigned char>(indicator)); }
+        catch (const std::invalid_argument&) { invalid = true; }
+        assert(invalid);
+    }
+    std::ifstream file("guidance_events.csv");
+    std::ostringstream events;
+    events << file.rdbuf();
+    assert(events.str().find(",link_ack,inbound,grid_guidance,ack,") != std::string::npos);
+    assert(events.str().find(",application_ack,inbound,grid_guidance,ack,") != std::string::npos);
+    assert(events.str().find(",link_nak,inbound,grid_guidance,nak,") != std::string::npos);
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
 static void checkPowerLevelRequest()
 {
     PowerLevelInput input{};
@@ -550,6 +651,64 @@ public:
     bool available = true;
     CtaUtcTime time{};
 };
+
+static void checkSimpleTimeSync()
+{
+    setenv("TZ", "America/Los_Angeles", 1);
+    tzset();
+    SimpleTimeSyncSchedule schedule(true);
+    std::tm local{};
+    bool manual = false;
+    // Pacific time springs from 01:59 to 03:00 and repeats 01:00 in November.
+    assert(!schedule.take(1772960399, local, manual));
+    assert(schedule.take(1772960400, local, manual) && !manual);
+    assert(local.tm_wday == 0 && local.tm_hour == 1 && local.tm_isdst == 0);
+    assert(!schedule.take(1772960459, local, manual));
+    assert(schedule.take(1772964001, local, manual) && local.tm_hour == 3 && local.tm_isdst > 0);
+    assert(schedule.take(1793520000, local, manual) && local.tm_hour == 1 && local.tm_isdst > 0);
+    assert(schedule.take(1793523600, local, manual) && local.tm_hour == 1 && local.tm_isdst == 0);
+    schedule.unsupported();
+    assert(!schedule.take(1793527200, local, manual));
+    schedule.request();
+    assert(schedule.take(1793527201, local, manual) && manual);
+    assert(!schedule.take(1793530800, local, manual));
+    SimpleTimeSyncSchedule oneShot(false);
+    oneShot.request();
+    oneShot.request();
+    assert(!oneShot.take(1793516399, local, manual));
+    assert(oneShot.take(1793516400, local, manual) && manual && local.tm_hour == 0);
+    assert(!oneShot.take(1793520000, local, manual));
+
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM dev(&link, &processor);
+    const auto send = [&](unsigned day, unsigned hour, const Bytes& reply) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        const auto frame = makeFrame(8, 1, reply);
+        port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        auto result = dev.basicSimpleTimeSync(day, hour);
+        dev.processNextRequest();
+        return result.get();
+    };
+    assert(send(0, 0, {APP_ACK, 0x16}).responesCode == ResponseCode::OK);
+    assert(port.sent.front() == makeFrame(8, 1, {0x16, 0}));
+    assert(send(6, 23, {APP_ACK, 0x16}).responesCode == ResponseCode::OK);
+    assert(port.sent.front() == makeFrame(8, 1, {0x16, 0xd7}));
+    assert(send(3, 12, {APP_ACK, GRID_GUIDANCE}).responesCode == ResponseCode::TIMEOUT);
+    assert(port.sent.front() == makeFrame(8, 1, {0x16, 0x6c}));
+    const auto unsupported = send(2, 12, {APP_NAK, 1});
+    assert(unsupported.responesCode == ResponseCode::APPLICATION_NAK && unsupported.applicationNakReason == 1);
+    for (const auto& invalid : {Bytes{7, 0}, Bytes{0, 24}})
+    {
+        bool rejected = false;
+        try { dev.basicSimpleTimeSync(invalid[0], invalid[1]); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        assert(rejected);
+    }
+}
 
 static void checkUtcTime()
 {
@@ -1220,6 +1379,159 @@ static void checkTier()
     unsetenv("CTA_RAW_MESSAGE_LOG_PATH");
 }
 
+static void checkUserPreferences()
+{
+    UserPreference input;
+    assert(parsePreferenceInput("0", false, input) && input.type == 0 && input.level == -1);
+    assert(!parsePreferenceInput("1 0", false, input));
+    assert(parsePreferenceInput("1 10", true, input) && input.level == 10);
+    assert(parsePreferenceInput("255 255", true, input) && input.level == 255);
+    for (const char* bad : {"", "0", "0+1", "0 11", "1 255", "2 0", "127 2", "256 1",
+                             "128 256", "0 -1", "0 1 2", "0 1.5"})
+        assert(!parsePreferenceInput(bad, true, input));
+    for (unsigned type = 0; type <= 255; ++type)
+        for (unsigned level = 0; level <= 255; ++level)
+            assert(UserPreference::valid(type, level) == ((type < 2 && level <= 10) || type >= 128));
+
+    setenv("CTA_EVENT_LOG_PATH", "preference_events.csv", 1);
+    setenv("CTA_RAW_MESSAGE_LOG_PATH", "preference_raw.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
+    const auto run = [&](std::future<ResponseCodes> result, std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(8, 2, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        device.processNextRequest();
+        assert(port.sent.size() == 1 + replies.size());
+        for (size_t i = 1; i < port.sent.size(); ++i) assert(port.sent[i] == Bytes({6, 0}));
+        return result.get();
+    };
+    const Bytes demand{11, 128, 0, 0};
+    const Bytes energy{11, 128, 1, 10};
+    const Bytes changed{11, 129, 1, 8};
+    const Bytes activation{10, 128, 1, 1};
+    const Bytes temp{3, 0x84, 1};
+    auto get = run(device.intermediateGetUserPreferenceLevel(1), {changed, demand, activation, temp, energy});
+    assert(port.sent.front() == makeFrame(8, 2, {11, 0, 1}));
+    assert(get.responesCode == ResponseCode::OK && !get.hasIntermediateResponseCode);
+    assert(get.preference.type == 1 && get.preference.level == 10);
+    auto set = run(device.intermediateSetUserPreferenceLevel(1, 9), {energy, {11, 129, 0, 9}, changed});
+    assert(port.sent.front() == makeFrame(8, 2, {11, 1, 1, 9}));
+    assert(set.responesCode == ResponseCode::OK && !set.hasIntermediateResponseCode);
+    assert(set.preference.type == 1 && set.preference.level == 8);
+    assert(run(device.intermediateGetUserPreferenceLevel(0), {demand}).preference.level == 0);
+    assert(run(device.intermediateSetUserPreferenceLevel(128, 255), {{11, 129, 128, 255}}).preference.level == 255);
+    assert(port.sent.front() == makeFrame(8, 2, {11, 1, 128, 255}));
+    assert(run(device.intermediateGetPresentTemperature(), {energy, temp}).intermediateResponseCode == 1);
+    assert(run(device.intermediateGetUserPreferenceLevel(0), {energy}).responesCode == ResponseCode::TIMEOUT);
+    for (const Bytes& bad : {Bytes{11,128}, Bytes{11,128,0}, Bytes{11,128,0,11}, Bytes{11,128,0,1,0}})
+        assert(run(device.intermediateGetUserPreferenceLevel(0), {bad}).responesCode == ResponseCode::INVALID_RESPONSE);
+    assert(run(device.intermediateSetUserPreferenceLevel(1, 8), {{11,129,1,11}}).responesCode == ResponseCode::INVALID_RESPONSE);
+    bool rejected = false;
+    try { device.intermediateSetUserPreferenceLevel(1, 11); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    rejected = false;
+    try { device.intermediateGetUserPreferenceLevel(127); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    std::ifstream raw("preference_raw.csv");
+    std::ostringstream contents;
+    contents << raw.rdbuf();
+    assert(contents.str().find("get_user_preference_level_reply,4,0B 80 01 0A") != std::string::npos);
+    assert(contents.str().find("set_user_preference_level_reply,4,0B 81 01 08") != std::string::npos);
+    unsetenv("CTA_RAW_MESSAGE_LOG_PATH");
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
+static void checkActivationStatus()
+{
+    ActivationInput input;
+    assert(parseActivationInput("0", false, input) && input.index == 0);
+    assert(parseActivationInput("128 255 key", true, input) && input.keyed);
+    assert(parseActivationInput("0 0", true, input) && !input.keyed);
+    for (const char* bad : {"", "0", "0 2", "127 1", "256 1", "0 1key", "0 1 secret", "0 -1"})
+        assert(!parseActivationInput(bad, true, input));
+    Bytes key;
+    assert(!readActivationKey(nullptr, key));
+    const Bytes sample{0xDA, 0xAD, 0, 0xBE, 0xEF};
+    {
+        std::ofstream file("test_key.bin", std::ios::binary);
+        file.write(reinterpret_cast<const char*>(sample.data()), sample.size());
+    }
+    assert(readActivationKey("test_key.bin", key) && sample == key);
+
+    setenv("CTA_EVENT_LOG_PATH", "activation_events.csv", 1);
+    setenv("CTA_RAW_MESSAGE_LOG_PATH", "activation_raw.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
+    auto run = [&](std::future<ResponseCodes> result, std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(8, 2, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        device.processNextRequest();
+        assert(port.sent.size() == 1 + replies.size());
+        for (size_t i = 1; i < port.sent.size(); ++i) assert(port.sent[i] == Bytes({6, 0}));
+        return result.get();
+    };
+    const Bytes inactive{10, 128, 0, 0};
+    const Bytes activated{10, 129, 0, 0};
+    const Bytes vendor{10, 128, 128, 255};
+    const Bytes temp{3, 0x84, 1};
+    auto get = run(device.intermediateGetActivationStatus(0), {activated, vendor, temp, inactive});
+    assert(port.sent.front() == makeFrame(8, 2, {10, 0, 0}));
+    assert(get.responesCode == ResponseCode::OK && !get.hasIntermediateResponseCode);
+    assert(get.activation.index == 0 && get.activation.status == 0 && get.activation.response == -1);
+    auto set = run(device.intermediateSetActivationStatus(0, 1, key), {inactive, {10, 129, 128, 4}, activated});
+    assert(port.sent.front() == makeFrame(8, 2, {10, 1, 0, 1, 0xDA, 0xAD, 0, 0xBE, 0xEF}));
+    assert(set.activation.response == 0 && !set.hasIntermediateResponseCode);
+    for (unsigned char code = 0; code <= 7; ++code)
+    {
+        const unsigned char status = code < 4 ? 1 : 0;
+        auto reply = run(device.intermediateSetActivationStatus(0, status), {{10, 129, 0, code}});
+        assert(port.sent.front() == makeFrame(8, 2, {10, 1, 0, status}));
+        assert(reply.activation.response == code && reply.activation.valid());
+        assert(reply.activation.status == -1 && !reply.hasIntermediateResponseCode);
+    }
+    assert(run(device.intermediateGetActivationStatus(128), {vendor}).activation.status == 255);
+    auto custom = run(device.intermediateSetActivationStatus(255, 128, Bytes(32, 7)), {{10, 129, 255, 128}});
+    assert(custom.activation.response == 128 && port.sent.front().size() == 42);
+    assert(run(device.intermediateGetPresentTemperature(), {inactive, temp}).intermediateResponseCode == 1);
+    assert(run(device.intermediateGetActivationStatus(0), {vendor}).responesCode == ResponseCode::TIMEOUT);
+    for (const Bytes& bad : {Bytes{10,128}, Bytes{10,128,0}, Bytes{10,128,0,2}, Bytes{10,128,0,1,1}})
+        assert(run(device.intermediateGetActivationStatus(0), {bad}).responesCode == ResponseCode::INVALID_RESPONSE);
+    assert(run(device.intermediateSetActivationStatus(0, 0), {{10,129,0,8}}).responesCode == ResponseCode::INVALID_RESPONSE);
+    bool rejected = false;
+    try { device.intermediateSetActivationStatus(0, 1, Bytes(33, 3)); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    const auto keyed = makeFrame(8, 2, {10, 1, 0, 1, 0xDA, 0xAD, 0, 0xBE, 0xEF});
+    SerialFrameLog::transmitted(keyed.data(), keyed.size(), 11);
+    std::ifstream events("activation_events.csv");
+    std::ostringstream text;
+    text << events.rdbuf();
+    assert(text.str().find("temporary_lockout") != std::string::npos);
+    assert(text.str().find("deactivation_accepted") != std::string::npos);
+    unsetenv("CTA_RAW_MESSAGE_LOG_PATH");
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
 static void checkFrameLog()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
@@ -1227,6 +1539,7 @@ static void checkFrameLog()
     assert(!SerialFrameLog::start());
     unsetenv("CTA_SERIAL_FRAME_LOG_PATH");
     assert(SerialFrameLog::start());
+    checkActivationStatus();
     checkSerialFrameRecovery();
     checkMessageTypeProbes();
     receive(makeFrame(8, 1, {CUST_OVERRIDE, 1}), true);
@@ -1263,6 +1576,9 @@ static void checkFrameLog()
         "01 81 00 XX XX", ",incomplete,,true", ",discarded,,true"})
         assert(rows.find(token) != std::string::npos);
     assert(rows.find("BC BC") == std::string::npos);
+    assert(rows.find("DA AD") == std::string::npos);
+    assert(rows.find("0A 01 00 01 XX XX XX XX XX,XX XX,true,15,") != std::string::npos);
+    assert(rows.find("0A 01 00 01 XX XX XX,short_write,15,true") != std::string::npos);
 }
 
 int main()
@@ -1283,9 +1599,12 @@ int main()
     checkPayloadLimits();
     checkIntermediatePayloads();
     checkFrameLog();
+    checkPendingEvents();
+    checkGridGuidance();
     checkPowerLevelRequest();
     checkRelativePrices();
     checkCapabilityBitmap();
+    checkSimpleTimeSync();
     checkUtcTime();
     checkSetUtcTime();
     checkSetTemperatureOffset();
@@ -1295,4 +1614,5 @@ int main()
     checkTemperatureReadbacks();
     checkEfficiencyLevel();
     checkTier();
+    checkUserPreferences();
 }

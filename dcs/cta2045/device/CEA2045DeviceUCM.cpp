@@ -104,6 +104,7 @@
 #include "CEA2045DeviceUCM.h"
 #include "message/SetAdvancedLoadUp.h"
 #include "message/SetTier.h"
+#include "message/SetActivationStatus.h"
 #include <stdexcept>
 #include "message/RelativePriceGroup.h"
 #include "message/SetUtcTime.h"
@@ -125,6 +126,33 @@ CEA2045DeviceUCM::~CEA2045DeviceUCM()
 }
 
 //======================================================================================
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetUserPreferenceLevel(unsigned type)
+{
+	if (!UserPreference::validType(type)) throw std::invalid_argument("Invalid preference type");
+	return queueRequest(new Intermediate(MessageCode::GET_USER_PREFERENCE_LEVEL_REQUEST,
+		0x0B, 0x00, static_cast<unsigned char>(type)));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetUserPreferenceLevel(unsigned type, unsigned level)
+{
+	if (!UserPreference::valid(type, level)) throw std::invalid_argument("Invalid preference type or level");
+	return queueRequest(new Intermediate(MessageCode::SET_USER_PREFERENCE_LEVEL_REQUEST,
+		0x0B, 0x01, static_cast<unsigned char>(type), static_cast<unsigned char>(level)));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetActivationStatus(unsigned index)
+{
+	if (!validActivationIndex(index)) throw std::invalid_argument("Invalid activation index");
+	return queueRequest(new Intermediate(MessageCode::GET_ACTIVATION_STATUS_REQUEST,
+		0x0A, 0x00, static_cast<unsigned char>(index)));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetActivationStatus(
+	unsigned index, unsigned status, const std::vector<unsigned char>& key)
+{
+	return queueRequest(new SetActivationStatus(index, status, key));
+}
 
 std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetTier()
 {
@@ -272,6 +300,39 @@ std::future<ResponseCodes> CEA2045DeviceUCM::basicEndShed(unsigned char duration
 {
 	return queueRequest(new Basic(MessageCode::BASIC_END_SHED_REQUEST,
 			END_SHED, durationToNextEvent));
+}
+
+//======================================================================================
+
+std::future<ResponseCodes> CEA2045DeviceUCM::basicPendingEventTime(unsigned char durationCode)
+{
+	return queueRequest(new Basic(MessageCode::BASIC_PENDING_EVENT_TIME_REQUEST,
+		PENDING_EVENT_TIME, durationCode));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::basicPendingEventType(unsigned char opcode)
+{
+	if (!isPendingEventType(opcode))
+		throw std::invalid_argument("Unsupported pending Basic DR event type");
+	return queueRequest(new Basic(MessageCode::BASIC_PENDING_EVENT_TYPE_REQUEST,
+		PENDING_EVENT_TYPE, opcode));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::basicSimpleTimeSync(unsigned weekday, unsigned hour)
+{
+	if (weekday > 6 || hour > 23)
+		throw std::invalid_argument("Simple Time Sync requires weekday 0-6 and hour 0-23");
+	const auto value = static_cast<unsigned char>((weekday << 5) | hour);
+	return queueRequest(new Basic(MessageCode::BASIC_SIMPLE_TIME_SYNC_REQUEST, SIMPLE_TIME_SYNC, value));
+}
+
+//======================================================================================
+
+std::future<ResponseCodes> CEA2045DeviceUCM::basicGridGuidance(unsigned char indicator)
+{
+	if (indicator > 2)
+		throw std::invalid_argument("Grid Guidance indicator must be 0, 1 or 2");
+	return queueRequest(new Basic(MessageCode::BASIC_GRID_GUIDANCE_REQUEST, GRID_GUIDANCE, indicator));
 }
 
 //======================================================================================

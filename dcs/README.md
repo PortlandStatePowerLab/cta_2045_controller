@@ -107,13 +107,20 @@ input to send commands to an SGD. The commands are a single character followed b
 enter. The supported commands are as follows:
 c:	basic Critical Peak Event with param = 5
 e:	basic End Shed Event with param = 0
-g:	basic Grid Emergency Event with param = 5
+g:	Grid Emergency (duration byte 0, unknown duration)
+G:	Grid Guidance (prompts for 0, 1 or 2)
+h:	Request one Simple Time Sync at the next available hour boundary
+d:	Get Activation Status
+D:	Set Activation Status (authorized use only)
+m:	Get User Preference Level
+M:	Set User Preference Level
 i:	Get SGD Efficiency Level
 I:	Set SGD Efficiency Level (prompts for 0 through 10)
 k:	Get Tier
 K:	Set Tier (prompts for current tier and optional transition)
 l:	basic Load Up Event with param = 5
-n:	basic Next Relative Price Event with param = 153 (approx 4x)
+n:	Pending Event Time (seconds until event)
+N:	Pending Event Type or cancel pending notice
 o:	basic Outside CommConnection Status with param = 1
 p:	basic Power Level with param = 63 (approx 50%)
 q:	shutdown
@@ -161,6 +168,132 @@ fields are omitted. To retain the previous diagnostic columns locally, set
 exists; this file must not be published. The conformance runner supplies both
 paths and the anonymous equipment ID. Rebuild the controller to use this schema.
 Raw message logs are separate from this CSV filtering.
+
+### Grid Guidance
+
+Use uppercase `G` for a one-time Basic DR Grid Guidance command (`0x0C`).
+Lowercase `g` sends Grid Emergency (`0x0B`).
+
+| Input | Energy use guidance |
+| --- | --- |
+| 0 | Bad time to use energy |
+| 1 | Neutral |
+| 2 | Good or preferred time to use energy |
+
+The controller waits for a Basic Application ACK referencing `0x0C`.
+An ACK confirms receipt and support. The heater decides whether to change
+its operation. Check operational state and commodity readings for its
+response. The event log uses `grid_guidance` and records the indicator
+in `opcode2` on command rows. This advisory has no event duration.
+
+### Pending event notices
+
+Use `n` to report time until a future event and `N` to report its type.
+Each notice is a separate Basic DR exchange. Neither starts the event.
+Send the actual event command separately at its intended start time.
+
+For `n`, enter whole seconds or `unknown`. Zero also means unknown.
+The controller rounds up to the next representable interval using
+2 × code² seconds. For example, 600 seconds becomes code 18 (648 seconds).
+Values above 129032 seconds use code 255. Command logs include the requested
+input, encoded byte and represented interval.
+
+For `N`, enter a decimal Basic DR opcode from this table.
+
+| Input | Notice |
+| --- | --- |
+| 1 | Shed |
+| 6 | Request for Power Level |
+| 10 | Critical Peak |
+| 11 | Grid Emergency |
+| 23 | Load Up |
+| 2 or `cancel` | Withdraw the pending notice with payload `19 02` |
+
+Cancelling a notice leaves an active event and any scheduled commands intact.
+Use `e` to request End Shed / Run Normal.
+
+The controller also accepts explicit notice rows in its own `schedule.csv`.
+Use the same arguments as the interactive commands and leave the final
+three fields empty. These example rows announce a Shed 200 seconds ahead.
+The first column is the Unix time for sending each notice.
+
+```csv
+# time,command,argument,event_id,value,units,efficiency
+1900000000,n,200,shed1,,,
+1900000000,N,1,shed1,,,
+```
+
+The Python master schedule and its generated rows are unchanged. The
+controller does not automatically announce future events.
+
+### Simple Time Sync
+
+By default the controller sends Basic DR `0x16` once per local hour, on the
+first service pass during minute zero. The `h` command requests a single
+transmission at the next available boundary. Repeated requests for the same
+boundary are combined. Use `--simple-time-sync=manual` for one-shot requests
+only or `--simple-time-sync=auto` for the default behavior.
+
+The weekday occupies bits 7–5 (Sunday 0 through Saturday 6), and bits 4–0
+contain the local hour (0–23). Configure the station time zone correctly.
+The conformance runner uses America/Los_Angeles. Both occurrences of the
+repeated fall-back hour are eligible. The skipped spring hour is omitted.
+The controller skips a boundary if the system clock is unsynchronized or
+the service loop misses minute zero. It never sends a stale hour to catch up.
+
+An explicit unsupported-command or unsupported-message-type rejection stops
+automatic Simple Time Sync for the session. Manual requests remain available.
+Check `simple_time_sync` entries in `cta_events.csv`. The separate Intermediate
+Set UTC Time startup and refresh schedule is unchanged.
+
+### User Preference Level
+
+Use `m` and enter a decimal preference type to read its level. Use `M`
+and enter the type and level separated by a space to request a change.
+For example, `1 7` requests energy reduction level 7. Both commands are
+manual and use the Intermediate DR message format in section 11.5.1.
+
+| Type | Meaning | Allowed levels |
+| --- | --- | --- |
+| 0 | Demand reduction | 0 (low) through 10 (high) |
+| 1 | Energy reduction | 0 (low) through 10 (high) |
+| 2–127 | Reserved | Rejected |
+| 128–255 | Manufacturer-specific | 0–255, preserved as supplied |
+
+The reply must match the operation and preference type. The fourth byte
+contains the returned level for both GET and SET. If a valid SET reply
+reports a different level, the controller records `level_mismatch` with
+both values. Use `m` to check the current value again. The event names are
+`get_user_preference_level` and `set_user_preference_level`.
+
+### Activation Status
+
+Section 11.4 describes a potentially restricted operation. Only use SET
+when authorized to change the selected device function. Index 0 concerns
+demand response enrollment and may change how the heater operates. These
+commands are manual. No startup polling, schedule action or automatic
+retry is enabled.
+
+- Enter `d`, then the decimal activation index. Enter `0` for enrollment.
+- Enter `D`, then the index and status separated by a space. Status 0
+  requests deactivation and 1 requests activation.
+- Indexes 128–255 and statuses 128–255 are manufacturer-specific. The
+  controller preserves those numbers. It rejects reserved indexes 1–127
+  and reserved statuses 2–127.
+
+If the device requires an activation key, set `CTA_ACTIVATION_KEY_FILE`
+to a private file outside the run directory before starting the controller.
+Use 1–32 raw binary bytes. Every byte counts, including a trailing newline.
+Append the literal word `key` after the two numbers at the SET prompt.
+Never type key material into the prompt. Omitting `key` sends no key.
+The serial CSV masks key and checksum bytes. The key is transmitted to the
+device, so protect any external serial captures.
+
+GET and SET replies must match both operation and index. In `cta_events.csv`
+look for `get_activation_status` or `set_activation_status`. Reply byte 3 is
+the index. Byte 4 is the GET status or SET activation response. SET code
+0 means activation accepted, 4 means deactivation accepted, and 3 indicates
+temporary lockout. A link ACK alone does not indicate acceptance.
 
 ### SGD efficiency level
 
