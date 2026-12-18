@@ -301,6 +301,12 @@ public:
 
     void processDeviceInfoResponse(cea2045DeviceInfoResponse*) override { ++infoReplies; }
 
+    void processGetPresentTemperatureResponse(cea2045GetPresentTemperatureResponse*) override
+    {
+        ++temperatures;
+    }
+
+    int temperatures = 0;
     int commodityReplies = 0;
     int infoReplies = 0;
     int records = 0;
@@ -724,6 +730,45 @@ static void checkCommodityReads()
     assert(csv().find(",0,0,,", first.size()) != std::string::npos);
     unsetenv("CTA_COMMODITY_LOG_PATH");
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
+static void checkIntermediateCorrelation()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    PayloadReceiver receiver;
+    ProcessMessageUCM processor(&receiver);
+    CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
+    const auto run = [&](std::future<ResponseCodes> result, std::initializer_list<Bytes> frames) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& frame : frames)
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        device.processNextRequest();
+        assert(port.sent.size() == 1 + frames.size());
+        return result.get();
+    };
+    const auto temperature = makeFrame(8, 2, {3, 0x84, 0, 0, 1, 0, 0, 20});
+    const auto price = makeFrame(8, 2, {3, 0x80, 5});
+    Bytes info(15, 0);
+    info[0] = 1;
+    info[1] = 0x81;
+    info[13] = 1;
+    auto result = run(device.intermediateGetPresentTemperature(),
+        {price, makeFrame(9, 5, {0, 0}), makeFrame(8, 2, info), temperature, temperature});
+    assert(result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode);
+    assert(result.intermediateResponseCode == 0 && receiver.temperatures == 1 && receiver.infoReplies == 0);
+    auto blocked = device.intermediateGetSgdEfficiencyLevel();
+    device.processNextRequest();
+    assert(blocked.get().responesCode == ResponseCode::CAPABILITY_UNKNOWN);
+    result = run(device.intermediateSetEnergyPrice(1, 840, 2, 0, 1), {temperature,
+        makeFrame(8, 2, {3, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}), price});
+    assert(result.hasIntermediateResponseCode && result.intermediateResponseCode == 5);
+    result = run(device.intermediateGetPresentTemperature(), {price});
+    assert(result.responesCode == ResponseCode::TIMEOUT && !result.hasIntermediateResponseCode);
+    result = run(device.intermediateGetPresentTemperature(), {makeFrame(8, 2, {3, 0x84, 0})});
+    assert(result.responesCode == ResponseCode::INVALID_RESPONSE && receiver.temperatures == 1);
 }
 
 static void checkIntermediatePayloads()
@@ -1505,6 +1550,31 @@ static void checkAdvancedLoadUp()
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
 }
 
+static void checkFailedRequestWrites()
+{
+    struct FailedPort : RecordingPort {
+        explicit FailedPort(int count) : RecordingPort({6, 0}, false), count(count) {}
+        int send(const unsigned char*, int) override { return count; }
+        int count;
+    };
+    for (int count : {-1, 0, 5}) {
+        FailedPort port(count);
+        LinkLayerCommImpl link(&port);
+        ProcessMessageMock processor;
+        CEA2045DeviceUCM device(&link, &processor);
+        // A queued ACK cannot establish support after an incomplete six-byte probe.
+        auto probe = device.querySuportDataLinkMessages();
+        device.processNextRequest();
+        assert(probe.get().responesCode == ResponseCode::SEND_ERROR);
+        assert(processor.ackNakCount == 0);
+        assert(port.incoming == Bytes({6, 0}));
+        port.incoming.clear();
+        auto shed = device.basicShed(0);
+        device.processNextRequest();
+        assert(shed.get().responesCode == ResponseCode::SEND_ERROR);
+    }
+}
+
 static void checkDiscoveryPolicy()
 {
     RecordingPort port({}, false);
@@ -1534,6 +1604,8 @@ static void checkDiscoveryPolicy()
     assert(probe(false, {0x15, 0x07}) == ResponseCode::NAK);
     checkInfo(ResponseCode::NO_ACK_RECEIVED);
     assert(probe(false, {0x15, 0x06}) == ResponseCode::NAK);
+    checkInfo(ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
+    assert(probe(false, {0x06, 0xFF}) == ResponseCode::NO_ACK_RECEIVED);
     checkInfo(ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
     assert(probe(false, {0x15, 0x03}) == ResponseCode::NAK);
     checkInfo(ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
@@ -1825,7 +1897,8 @@ static void checkEfficiencyLevel()
     const auto error = exchangeFrames(device.intermediateGetSgdEfficiencyLevel(), {{1, 0x82, 5}});
     assert(error.intermediateResponseCode == 5 && error.efficiencyLevel == -1);
     info.resize(3);
-    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    assert(exchangeFrames(device.intermediateGetDeviceInformation(), {info}).responesCode ==
+           ResponseCode::INVALID_RESPONSE);
     blocked(ResponseCode::CAPABILITY_UNKNOWN);
     std::ifstream raw("efficiency_raw.csv");
     std::ostringstream contents;
@@ -2159,6 +2232,36 @@ static void checkSensitiveFrameLog()
     assert(invalid == 21 && partial == 21 && discarded == 21);
 }
 
+static void checkMalformedLinkAck()
+{
+    RecordingPort port({6, 1}, false);
+    LinkLayerCommImpl link(&port);
+    ProcessMessageMock processor;
+    CEA2045DeviceUCM device(&link, &processor);
+    ReceiveBuffer buffer(MAX_PAYLOAD_BYTES + 6);
+    device.recvOne(buffer);
+    assert(processor.ackNakCount == 0 && port.sent.empty() && buffer.getNumBytes() == 0);
+
+    port.replyOnSend = {6, 0xFF};
+    auto shed = device.basicShed(0);
+    device.processNextRequest();
+    assert(shed.get().responesCode == ResponseCode::NO_ACK_RECEIVED);
+    assert(processor.ackNakCount == 0 && port.sent.size() == 1);
+
+    port.replyOnSend = {6, 1, 6, 0};
+    auto probe = device.querySuportDataLinkMessages();
+    device.processNextRequest();
+    assert(probe.get().responesCode == ResponseCode::OK);
+    assert(processor.ackNakCount == 1);
+
+    port.replyOnSend = {6, 1, 0x15, 3};
+    auto rejected = device.basicShed(0);
+    device.processNextRequest();
+    const auto result = rejected.get();
+    assert(result.responesCode == ResponseCode::NAK && result.nak == LinkLayerNakCode::CHECKSUM_ERROR);
+    assert(processor.ackNakCount == 2 && port.sent.size() == 3);
+}
+
 static void checkFrameLog()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
@@ -2166,6 +2269,7 @@ static void checkFrameLog()
     assert(!SerialFrameLog::start());
     unsetenv("CTA_SERIAL_FRAME_LOG_PATH");
     assert(SerialFrameLog::start());
+    checkMalformedLinkAck();
     checkActivationStatus();
     checkSerialFrameRecovery();
     checkMessageTypeProbes();
@@ -2198,7 +2302,7 @@ static void checkFrameLog()
     }
     for (const char* token : {",RX,ack,", ",TX,ack,", ",RX,nak,", ",TX,nak,",
         ",TX,data_link,08,03,0,", ",08 03 00 00 76 D3,complete,6,false",
-        ",false,8,", ",bad_checksum,", ",invalid_length,", ",discarded,",
+        ",false,8,", ",bad_checksum,", ",invalid_length,", ",discarded,", ",06 FF,invalid_ack,",
         ",3,08 01 00,incomplete,", ",short_write,8,", ",write_error,59,",
         "01 81 00 XX XX", ",incomplete,,true", ",discarded,,true"})
         assert(rows.find(token) != std::string::npos);
@@ -2211,6 +2315,7 @@ static void checkFrameLog()
 int main()
 {
     checkChecksumAlignment();
+    checkFailedRequestWrites();
     assert(exchange(false, {{APP_ACK, SHED}}).responesCode == ResponseCode::OK);
     assert(exchange(false, {{APP_ACK, LOADUP}}).responesCode == ResponseCode::TIMEOUT);
     assert(exchange(false, {{CUST_OVERRIDE, 1}, {APP_ACK, SHED}}).responesCode == ResponseCode::OK);
@@ -2226,6 +2331,7 @@ int main()
     checkReboot();
     checkGridRefresh();
     checkPayloadLimits();
+    checkIntermediateCorrelation();
     checkIntermediatePayloads();
     checkCommunicationHealth();
     checkSilenceReset();

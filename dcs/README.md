@@ -158,7 +158,35 @@ or failure of the function call.
 
 ### Additional Testing Notes
 
+### Request write failures
 
+The controller waits for a Link ACK/NAK only when the serial port accepts
+the full request. A failed, zero-byte or short write returns `SEND_ERROR`
+immediately. An ACK already waiting at the port cannot complete that
+request or establish support for a failed discovery probe.
+
+### Link ACK validation
+
+Only `06 00` is a Link ACK (ANSI/CTA-2045-B §8.1, Table 8-1). The receiver
+consumes a malformed `06 xx` pair without sending a reply, reporting contact
+or changing discovery results. A pending request keeps its original ACK
+deadline. A following ACK or NAK can still complete the link exchange.
+
+### Intermediate reply matching
+
+For Intermediate requests the controller checks both opcode bytes against
+the transmitted request, including the reply bit in Opcode2. Shared GET and
+SET opcodes also use reply length and any echoed identifier. A recognized
+unmatched reply receives a Link ACK and remains visible in the serial trace
+when enabled. It cannot publish a new measurement or update capabilities.
+Inbound requests such as Get UTC Time are handled separately.
+
+A matching application error retains its response code. A malformed matching
+reply can return INVALID_RESPONSE. Unrelated replies alone lead to TIMEOUT.
+Where a status-only success could be a delayed SET acknowledgment, the GET
+continues waiting for data and reports INVALID_RESPONSE if none arrives.
+A delayed reply identical in opcode, shape and identifiers to the expected
+reply cannot be distinguished because there is no transaction ID.
 
 ### Public device information
 

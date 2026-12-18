@@ -344,7 +344,8 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 
 			linkLayer->sendLinkLayerAck();
 
-			return true;
+			// Keep short diagnostics and accept peers omitting reserved byte 16.
+			return payload[2] != 0 || length >= 15;
 		}
 
 		case IntermediateTypeCode::SET_CAPABILITY_BITMAP_RESPONSE:
@@ -379,7 +380,7 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 
 		case IntermediateTypeCode::SET_ENERGY_PRICE_RESPONSE:
 		{
-			if (length < 3)
+			if (length != 3)
 				return acknowledgeMalformedReply();
 
 			cea2045IntermediateResponse *intermediateResponse = (cea2045IntermediateResponse *)message;

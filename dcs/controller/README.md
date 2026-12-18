@@ -78,6 +78,16 @@ counts before clearing them. `restorations` counts observed returns of traffic,
 including first contact after startup trouble. It does not count retries.
 The time of actual equipment power loss cannot be inferred from silence.
 
+A failed or partial request write yields `send_error` immediately and counts
+as one link failure. The controller skips the ACK wait for that attempt.
+`no_ack_received` applies when the port accepted the full request and the
+controller did not receive the expected acknowledgment.
+
+In `cta_serial_frames.csv`, an incoming `06` followed by a nonzero byte
+has status `invalid_ack`. It does not generate a successful Link ACK event.
+If a probe receives only malformed ACKs, it reports `no_ack_received` and
+retains the previous support state.
+
 ## Reviewing interruptions after a run
 
 After the serial worker stops, the controller writes a `communication_summary`
@@ -305,6 +315,19 @@ rows. The argument is the commodity code. Details include the source and
 interval. No measurement row is written. The last successful list is kept
 until the controller session ends. A failed refresh leaves it intact.
 If a code was absent from that list, `J` warns and still sends the request.
+
+### Diagnosing Intermediate replies
+
+A Link ACK confirms receipt. Check the application result before using
+a reading. If a reply appears in the serial trace without a corresponding
+measurement, check the outstanding command, GET or SET format and echoed
+identifier. Late or duplicate replies outside a matching exchange do not
+produce fresh readings.
+
+Device Information needs the complete capability bitmap through byte 15
+for a successful result. The controller accepts peers that omit reserved
+byte 16. A shorter zero-status reply with a response code is retained for
+diagnostics, reports invalid_response and clears cached capability decisions.
 
 ### Get Commodity Read (CTA-2045-B section 11.3.1)
 

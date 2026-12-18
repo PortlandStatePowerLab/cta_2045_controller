@@ -577,7 +577,7 @@ void UCMImpl::processDeviceInfoResponse(cea2045::cea2045DeviceInfoResponse* mess
 
 	logCtaEvent(
 		"intermediate_response", "inbound", "device_information",
-		responseCode == 0x00 ? "success" : "error",
+		responseCode != 0 ? "error" : hasCapability ? "success" : "invalid_response",
 		"", "", "", "device_response",
 		std::to_string(static_cast<int>(message->opCode1)),
 		std::to_string(static_cast<int>(message->opCode2)),

@@ -159,7 +159,7 @@ private:
 
 	bool waitForResponse(Message *message, ReceiveBuffer &buffer);
 	bool waitForAck(Message *message, ReceiveBuffer &buffer, MessageCode frameCode,
-		std::chrono::steady_clock::time_point *ackReceived = nullptr, bool sendFailed = false);
+		std::chrono::steady_clock::time_point *ackReceived = nullptr);
 
 	void recv();
 

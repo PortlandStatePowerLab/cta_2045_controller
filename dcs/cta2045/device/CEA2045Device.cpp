@@ -148,6 +148,11 @@ CEA2045Device::~CEA2045Device()
 
 //======================================================================================
 
+static bool isLinkAck(const cea2045MessageHeader* header)
+{
+	return header->msgType1 == LINK_LAYER_ACK_MSG_TYP1 && header->msgType2 == LINK_LAYER_ACK_MSG_TYP2;
+}
+
 static void observeLinkFrame(IProcessMessage* processor, cea2045MessageHeader* header)
 {
 	if (header->isLinkLayerNak())
@@ -155,7 +160,7 @@ static void observeLinkFrame(IProcessMessage* processor, cea2045MessageHeader* h
 		if (ConvertEnums::convertLinkLayerNak(header->msgType2) != LinkLayerNakCode::RESERVED)
 			processor->observeCommunication(CommunicationSignal::LinkNak);
 	}
-	else if (header->msgType2 == LINK_LAYER_ACK_MSG_TYP2)
+	else if (isLinkAck(header))
 		processor->observeCommunication(CommunicationSignal::LinkAck);
 }
 
@@ -195,6 +200,36 @@ void CEA2045Device::processRequest(cea2045MessageHeader *messageHeader)
 	}
 	else if (messageHeader->isIntermediateMessage())
 	{
+		// Unmatched replies are already in the serial trace. Never publish them as fresh data.
+		if (messageHeader->getLength() >= 2)
+		{
+			const auto* bytes = reinterpret_cast<const unsigned char*>(messageHeader) + sizeof(*messageHeader);
+			switch (static_cast<IntermediateTypeCode>((bytes[0] << 8) | bytes[1]))
+			{
+			case IntermediateTypeCode::GET_USER_PREFERENCE_LEVEL_RESPONSE:
+			case IntermediateTypeCode::SET_USER_PREFERENCE_LEVEL_RESPONSE:
+			case IntermediateTypeCode::GET_ACTIVATION_STATUS_RESPONSE:
+			case IntermediateTypeCode::SET_ACTIVATION_STATUS_RESPONSE:
+			case IntermediateTypeCode::INFO_RESPONSE:
+			case IntermediateTypeCode::SGD_EFFICIENCY_LEVEL_RESPONSE:
+			case IntermediateTypeCode::SET_CAPABILITY_BITMAP_RESPONSE:
+			case IntermediateTypeCode::UTC_TIME_RESPONSE:
+			case IntermediateTypeCode::COMMODITY_RESPONSE:
+			case IntermediateTypeCode::COMMODITY_SUBSCRIPTION_RESPONSE:
+			case IntermediateTypeCode::SET_ENERGY_PRICE_RESPONSE:
+			case IntermediateTypeCode::GET_SET_TIER_RESPONSE:
+			case IntermediateTypeCode::GET_SET_TEMPERATURE_OFFSET_RESPONSE:
+			case IntermediateTypeCode::GET_SET_SETPOINT_RESPONSE:
+			case IntermediateTypeCode::GET_PRESENT_TEMPERATURE_RESPONSE:
+			case IntermediateTypeCode::START_CYCLING_RESPONSE:
+			case IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE:
+			case IntermediateTypeCode::ADVANCED_LOAD_UP_RESPONSE:
+				m_linkLayer->sendLinkLayerAck();
+				return;
+			default:
+				break;
+			}
+		}
 		m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
 	}
 	else
@@ -225,36 +260,22 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		return true;
 	}
 	const auto *payload = reinterpret_cast<const unsigned char *>(messageHeader) + sizeof(*messageHeader);
-	const unsigned int intermediateOpcode = messageHeader->isIntermediateMessage()
-		&& messageHeader->getLength() >= 2
-		? (static_cast<unsigned int>(payload[0]) << 8) | payload[1] : 0;
-	const bool capabilityReply = intermediateOpcode
-		== static_cast<unsigned int>(IntermediateTypeCode::SET_CAPABILITY_BITMAP_RESPONSE);
-	const bool expectsCapabilityReply = response->getMessageCode() == MessageCode::SET_CAPABILITY_BIT_REQUEST;
-	const bool utcReply = intermediateOpcode == static_cast<unsigned int>(IntermediateTypeCode::UTC_TIME_RESPONSE);
-	const bool utcGetReply = utcReply && messageHeader->getLength() == 9;
-	const bool expectsUtcSetReply = response->getMessageCode() == MessageCode::SET_UTC_TIME_REQUEST;
-	const bool offsetReply = intermediateOpcode
-		== static_cast<unsigned int>(IntermediateTypeCode::GET_SET_TEMPERATURE_OFFSET_RESPONSE);
-	const bool settingOffset = response->getMessageCode() == MessageCode::SET_TEMPERATURE_OFFSET_REQUEST;
-	const bool expectsOffsetReply = settingOffset || response->getMessageCode() == MessageCode::GET_TEMPERATURE_OFFSET;
 	const auto length = messageHeader->getLength();
-	const bool offsetGetReply = offsetReply && (length == 5 || length == 6);
-	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
-	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
 	const auto requestCode = response->getMessageCode();
-	const bool informationReply = intermediateOpcode ==
-		((DEVICE_INFO_RESPONSE_OP_CODE1 << 8) | DEVICE_INFO_RESPONSE_OP_CODE2);
-	if (messageHeader->isIntermediateMessage() &&
-		informationReply != (requestCode == MessageCode::DEVICE_INFORMATION_REQUEST))
+	auto *requestHeader = reinterpret_cast<cea2045MessageHeader *>(response->getBuffer());
+	if (requestHeader->isIntermediateMessage() || messageHeader->isIntermediateMessage())
 	{
-		processRequest(messageHeader);
-		return false;
+		// CTA-2045-B section 11 replies echo Opcode1 and set bit 7 of Opcode2.
+		const auto* sent = response->getBuffer() + sizeof(*requestHeader);
+		if (!requestHeader->isIntermediateMessage() || requestHeader->getLength() < 2 ||
+			!messageHeader->isIntermediateMessage() || length < 2 ||
+			payload[0] != sent[0] || payload[1] != (sent[1] | OP_CODE2_REPLY))
+		{
+			processRequest(messageHeader);
+			return false;
+		}
 	}
-	const bool subscriptionReply = intermediateOpcode ==
-		static_cast<unsigned>(IntermediateTypeCode::COMMODITY_SUBSCRIPTION_RESPONSE);
-	const bool discovering = requestCode == MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST;
-	if (subscriptionReply && discovering)
+	if (requestCode == MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST)
 	{
 		m_linkLayer->sendLinkLayerAck();
 		// CTA-2045-B 11.3.2.2: status followed by one or more three-byte records.
@@ -272,13 +293,7 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 			response->setCommodityUpdates(payload, length);
 		return true;
 	}
-	if (subscriptionReply || (discovering && messageHeader->isIntermediateMessage()))
-	{
-		processRequest(messageHeader);
-		return false;
-	}
-	const bool commodityReply = intermediateOpcode == static_cast<unsigned>(IntermediateTypeCode::COMMODITY_RESPONSE);
-	if (commodityReply && requestCode == MessageCode::GET_COMMODITY_REQUEST)
+	if (requestCode == MessageCode::GET_COMMODITY_REQUEST)
 	{
 		m_linkLayer->sendLinkLayerAck();
 		auto* reply = reinterpret_cast<cea2045CommodityResponse*>(messageHeader);
@@ -302,29 +317,18 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		response->setResponseCode(ResponseCode::OK, true, payload[2]);
 		return true;
 	}
-	if (commodityReply || (requestCode == MessageCode::GET_COMMODITY_REQUEST
-			&& messageHeader->isIntermediateMessage()))
+	const bool expectedPreference = requestCode == MessageCode::GET_USER_PREFERENCE_LEVEL_REQUEST ||
+		requestCode == MessageCode::SET_USER_PREFERENCE_LEVEL_REQUEST;
+	if (expectedPreference || requestCode == MessageCode::GET_ACTIVATION_STATUS_REQUEST ||
+		requestCode == MessageCode::SET_ACTIVATION_STATUS_REQUEST)
 	{
-		processRequest(messageHeader);
-		return false;
-	}
-	const auto preferenceGet = static_cast<unsigned>(IntermediateTypeCode::GET_USER_PREFERENCE_LEVEL_RESPONSE);
-	const auto preferenceSet = static_cast<unsigned>(IntermediateTypeCode::SET_USER_PREFERENCE_LEVEL_RESPONSE);
-	const auto expectedPreference = requestCode == MessageCode::GET_USER_PREFERENCE_LEVEL_REQUEST ? preferenceGet :
-		requestCode == MessageCode::SET_USER_PREFERENCE_LEVEL_REQUEST ? preferenceSet : 0;
-	const auto activationGet = static_cast<unsigned>(IntermediateTypeCode::GET_ACTIVATION_STATUS_RESPONSE);
-	const auto activationSet = static_cast<unsigned>(IntermediateTypeCode::SET_ACTIVATION_STATUS_RESPONSE);
-	const auto expectedActivation = requestCode == MessageCode::GET_ACTIVATION_STATUS_REQUEST ? activationGet :
-		requestCode == MessageCode::SET_ACTIVATION_STATUS_REQUEST ? activationSet : 0;
-	// Both families identify the requested index/type in byte 3, not a response code.
-	const auto indexedReply = expectedPreference ? expectedPreference : expectedActivation;
-	if (indexedReply || intermediateOpcode == activationGet || intermediateOpcode == activationSet ||
-		intermediateOpcode == preferenceGet || intermediateOpcode == preferenceSet)
-	{
-		processRequest(messageHeader);
-		if (intermediateOpcode != indexedReply ||
-			(length >= 3 && payload[2] != response->getBuffer()[6]))
+		// Byte 3 echoes the requested index/type instead of carrying a status.
+		if (length >= 3 && payload[2] != response->getBuffer()[6])
+		{
+			processRequest(messageHeader);
 			return false;
+		}
+		m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
 		if (expectedPreference)
 			response->setPreferenceResponse(UserPreference::decode(payload, length));
 		else
@@ -333,33 +337,27 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	}
 	const bool getTier = requestCode == MessageCode::GET_TIER_REQUEST;
 	const bool setTier = requestCode == MessageCode::SET_TIER_REQUEST;
-	const bool tierReply = intermediateOpcode == static_cast<unsigned int>(IntermediateTypeCode::GET_SET_TIER_RESPONSE);
-	if (tierReply != (getTier || setTier) || (setTier && TierValues::getLength(length)))
-	{
-		processRequest(messageHeader);
-		return false;
-	}
 	const bool getEfficiency = requestCode == MessageCode::GET_SGD_EFFICIENCY_LEVEL;
 	const bool setEfficiency = requestCode == MessageCode::SET_SGD_EFFICIENCY_LEVEL;
-	const bool efficiencyReply = intermediateOpcode ==
-		static_cast<unsigned int>(IntermediateTypeCode::SGD_EFFICIENCY_LEVEL_RESPONSE);
-	if (efficiencyReply != (getEfficiency || setEfficiency) || (setEfficiency && length == 4))
-	{
-		processRequest(messageHeader);
-		return false;
-	}
+	const bool settingOffset = requestCode == MessageCode::SET_TEMPERATURE_OFFSET_REQUEST;
+	const bool offsetGetReply = length == 5 || length == 6;
 	const bool getOffset = requestCode == MessageCode::GET_TEMPERATURE_OFFSET;
 	const bool getSetpoints = requestCode == MessageCode::GET_SETPOINTS_REQUEST;
 	const bool settingSetpoints = requestCode == MessageCode::SET_SETPOINTS_REQUEST;
-	const bool setpointReply = intermediateOpcode ==
-		static_cast<unsigned int>(IntermediateTypeCode::GET_SET_SETPOINT_RESPONSE);
-	if (setpointReply != (getSetpoints || settingSetpoints) ||
-		(settingSetpoints && (length == 8 || length == 10)))
+	const bool getLoadUp = requestCode == MessageCode::GET_ADVANCED_LOAD_UP_REQUEST;
+	const bool setLoadUp = requestCode == MessageCode::ADVANCED_LOAD_UP_REQUEST;
+	// Some GET and SET operations share opcodes but have distinct reply lengths.
+	if ((requestCode == MessageCode::SET_ENERGY_PRICE_REQUEST &&
+			(length == 10 || length == 14 || length == 18)) ||
+		(setTier && TierValues::getLength(length)) || (setEfficiency && length == 4) ||
+		(settingSetpoints && (length == 8 || length == 10)) || (settingOffset && offsetGetReply) ||
+		(requestCode == MessageCode::SET_UTC_TIME_REQUEST && length == 9) ||
+		(setLoadUp && length != 3))
 	{
 		processRequest(messageHeader);
 		return false;
 	}
-	if ((getSetpoints || (getOffset && offsetReply)) && length == 3)
+	if ((getSetpoints || getOffset) && length == 3)
 	{
 		// A status-only success can be a delayed SET acknowledgement.
 		m_linkLayer->sendLinkLayerAck();
@@ -372,7 +370,7 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		response->setResponseCode(ResponseCode::OK, true, payload[2]);
 		return true;
 	}
-	if (getOffset && offsetGetReply && payload[2] == 0)
+	if (getOffset && offsetGetReply)
 	{
 		const bool targeted = response->getNumBytes() == 9;
 		if ((length == 6) != targeted || (targeted && payload[5] != response->getBuffer()[6]))
@@ -380,15 +378,6 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 			processRequest(messageHeader);
 			return false;
 		}
-	}
-	const bool loadUpReply = intermediateOpcode ==
-		static_cast<unsigned int>(IntermediateTypeCode::ADVANCED_LOAD_UP_RESPONSE);
-	const bool getLoadUp = requestCode == MessageCode::GET_ADVANCED_LOAD_UP_REQUEST;
-	const bool setLoadUp = requestCode == MessageCode::ADVANCED_LOAD_UP_REQUEST;
-	if (loadUpReply != (getLoadUp || setLoadUp) || (setLoadUp && length != 3))
-	{
-		processRequest(messageHeader);
-		return false;
 	}
 	if (getLoadUp && length == 3)
 	{
@@ -398,19 +387,6 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		m_processMessage->processAmbiguousLoadUpStatus(payload);
 		return false;
 	}
-	const unsigned int expectedCyclingReply = requestCode == MessageCode::START_CYCLING_REQUEST
-		? startCyclingReply : requestCode == MessageCode::TERMINATE_CYCLING_REQUEST
-			? terminateCyclingReply : 0;
-	const bool cyclingReply = intermediateOpcode == startCyclingReply || intermediateOpcode == terminateCyclingReply;
-	if (capabilityReply != expectsCapabilityReply || utcGetReply
-		|| utcReply != expectsUtcSetReply || offsetReply != expectsOffsetReply
-		|| (settingOffset && offsetGetReply)
-		|| ((cyclingReply || expectedCyclingReply != 0) && intermediateOpcode != expectedCyclingReply))
-	{
-		processRequest(messageHeader);
-		return false;
-	}
-	auto *requestHeader = reinterpret_cast<cea2045MessageHeader *>(response->getBuffer());
 	const bool expectsBasic = response->getNumBytes() >= static_cast<int>(sizeof(cea2045Basic))
 		&& requestHeader->isBasicMessage();
 	if (messageHeader->isBasicMessage())
@@ -448,6 +424,14 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	else if (messageHeader->isIntermediateMessage())
 	{
 		const bool valid = m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
+		if (requestCode == MessageCode::DEVICE_INFORMATION_REQUEST && length >= 3 && payload[2] == 0)
+		{
+			// Section 22.4.1.1.19: bit 8 of the big-endian capability bitmap (bytes 12-15).
+			m_tierSupport = length < 15 ? Support::Unknown :
+				(payload[14] & 2) ? Support::Supported : Support::Unsupported;
+			m_efficiencySupport = length < 15 ? Support::Unknown :
+				(payload[13] & 1) ? Support::Supported : Support::Unsupported;
+		}
 		if (valid && (getEfficiency || getTier))
 		{
 			if (length == 3 && payload[2] == 0)
@@ -501,6 +485,13 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	checkSilence();
 	if (header->isLinkLayerAckNak())
 	{
+		// Table 8-1 reserves both bytes for the ACK. Keep the next frame aligned.
+		if (!header->isLinkLayerNak() && !isLinkAck(header))
+		{
+			SerialFrameLog::received(buffer.getBuffer(), sizeof(cea2045Link), "invalid_ack");
+			buffer.consume(sizeof(cea2045Link));
+			return FrameResult::Processed;
+		}
 		SerialFrameLog::received(buffer.getBuffer(), sizeof(cea2045Link));
 		m_processMessage->processLinkLayerAckNak(m_linkLayer, header, MessageCode::NONE);
 		observeLinkFrame(m_processMessage, header);
@@ -533,17 +524,6 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 
 	bool completed = false;
 	const bool validChecksum = Checksum::validate(buffer.getBuffer(), frameSize);
-	const auto* payload = buffer.getBuffer() + sizeof(*header);
-	if (validChecksum && header->isIntermediateMessage() && payloadLength >= 3 &&
-		payload[0] == DEVICE_INFO_RESPONSE_OP_CODE1 && payload[1] == DEVICE_INFO_RESPONSE_OP_CODE2 &&
-		payload[2] == 0)
-	{
-		// Section 22.4.1.1.19: bit 8 of the big-endian capability bitmap (bytes 12-15).
-		m_tierSupport = payloadLength < 15 ? Support::Unknown :
-			(payload[14] & 2) ? Support::Supported : Support::Unsupported;
-		m_efficiencySupport = payloadLength < 15 ? Support::Unknown :
-			(payload[13] & 1) ? Support::Supported : Support::Unsupported;
-	}
 	SerialFrameLog::received(buffer.getBuffer(), frameSize, validChecksum ? "complete" : "bad_checksum");
 	if (!validChecksum)
 	{
@@ -619,7 +599,7 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 //======================================================================================
 
 bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageCode frameCode,
-	std::chrono::steady_clock::time_point *ackReceived, bool sendFailed)
+	std::chrono::steady_clock::time_point *ackReceived)
 {
 	const unsigned int timeout = 200;
 	MSTimer timer(timeout);
@@ -627,7 +607,7 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 	{
 		auto *header = reinterpret_cast<cea2045MessageHeader *>(
 			const_cast<unsigned char *>(buffer.getBuffer()));
-		if (buffer.getNumBytes() >= sizeof(cea2045Link) && header->isLinkLayerAckNak())
+		if (buffer.getNumBytes() >= sizeof(cea2045Link) && (isLinkAck(header) || header->isLinkLayerNak()))
 		{
 			checkSilence();
 			if (ackReceived != nullptr)
@@ -670,8 +650,7 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 		if (result == FrameResult::Incomplete && m_linkLayer->recv(buffer, timeout - elapsed) == 0)
 			break;
 	}
-	if (!sendFailed)
-		m_processMessage->observeCommunication(CommunicationSignal::NoAck);
+	m_processMessage->observeCommunication(CommunicationSignal::NoAck);
 	message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);
 	return false;
 }
@@ -771,10 +750,13 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 		return;
 	}
 
-	const bool sendFailed = m_linkLayer->sendRequest(request->getBuffer(), request->getNumBytes()) != request->getNumBytes();
-	if (sendFailed)
+	if (m_linkLayer->sendRequest(request->getBuffer(), request->getNumBytes()) != request->getNumBytes())
+	{
 		m_processMessage->observeCommunication(CommunicationSignal::SendError);
-	if (!waitForAck(request.get(), buffer, request->getMessageCode(), nullptr, sendFailed))
+		request->setResponseCode(ResponseCode::SEND_ERROR);
+		return;
+	}
+	if (!waitForAck(request.get(), buffer, request->getMessageCode()))
 		return;
 
 	if (dynamic_cast<const QueryMessageTypeSupported *>(request.get()) != nullptr)
