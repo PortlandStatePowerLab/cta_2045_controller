@@ -127,6 +127,8 @@ public:
 	virtual std::future<ResponseCodes> querySuportDataLinkMessages() = 0;
 	virtual std::future<ResponseCodes> querySuportIntermediateMessages() = 0;
 
+	virtual std::future<ResponseCodes> intermediateGetTier() = 0;
+	virtual std::future<ResponseCodes> intermediateSetTier(const TierValues& tier) = 0;
 	virtual std::future<ResponseCodes> intermediateGetSgdEfficiencyLevel() = 0;
 	virtual std::future<ResponseCodes> intermediateSetSgdEfficiencyLevel(unsigned char level) = 0;
 	virtual std::future<ResponseCodes> intermediateGetDeviceInformation() = 0;

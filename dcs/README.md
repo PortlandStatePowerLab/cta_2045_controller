@@ -110,6 +110,8 @@ e:	basic End Shed Event with param = 0
 g:	basic Grid Emergency Event with param = 5
 i:	Get SGD Efficiency Level
 I:	Set SGD Efficiency Level (prompts for 0 through 10)
+k:	Get Tier
+K:	Set Tier (prompts for current tier and optional transition)
 l:	basic Load Up Event with param = 5
 n:	basic Next Relative Price Event with param = 153 (approx 4x)
 o:	basic Outside CommConnection Status with param = 1
@@ -182,6 +184,29 @@ valid. A SET may return `command_not_implemented` while GET remains available.
 Look for `get_sgd_efficiency_level` and `set_sgd_efficiency_level` in
 `cta_events.csv`. The argument column contains the returned GET level or
 requested SET level. The raw reply label is `sgd_efficiency_level_reply`.
+
+### Get and Set Tier
+
+Enter `k` to read the current tier, optional expiration and next tier.
+Enter `K` and then one of the following decimal inputs at the prompt.
+
+| Example | Effect |
+| --- | --- |
+| `2` | Set tier 2 without an expiration |
+| `255` | Clear the active tier |
+| `2 900000000` | Set tier 2 with an expiration |
+| `2 900000000 3` | Set tier 2, then switch to tier 3 at expiration |
+
+Tiers range from 0 through 6, with 255 meaning no tier. The expiration
+is an absolute unsigned 32-bit count of UTC seconds since 2000-01-01.
+Supply an expiration when specifying a next tier. The controller sends
+these fields to the SGD, which handles the transition.
+
+Both commands are manual. The controller requires a Device Information
+reply advertising Tier Mode (capability bit 1). The event names are
+`get_tier` and `set_tier`. Look for `get_set_tier_reply` in the raw log.
+Section 11.1.4 specifies two-byte tiers in SET and one-byte tiers in GET
+replies. A status-only success cannot complete a GET.
 
 ### Temperature observations
 

@@ -218,6 +218,14 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
 	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
 	const auto requestCode = response->getMessageCode();
+	const bool getTier = requestCode == MessageCode::GET_TIER_REQUEST;
+	const bool setTier = requestCode == MessageCode::SET_TIER_REQUEST;
+	const bool tierReply = intermediateOpcode == static_cast<unsigned int>(IntermediateTypeCode::GET_SET_TIER_RESPONSE);
+	if (tierReply != (getTier || setTier) || (setTier && TierValues::getLength(length)))
+	{
+		processRequest(messageHeader);
+		return false;
+	}
 	const bool getEfficiency = requestCode == MessageCode::GET_SGD_EFFICIENCY_LEVEL;
 	const bool setEfficiency = requestCode == MessageCode::SET_SGD_EFFICIENCY_LEVEL;
 	const bool efficiencyReply = intermediateOpcode ==
@@ -323,15 +331,20 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	else if (messageHeader->isIntermediateMessage())
 	{
 		const bool valid = m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
-		if (valid && getEfficiency)
+		if (valid && (getEfficiency || getTier))
 		{
 			if (length == 3 && payload[2] == 0)
 			{
-				// A delayed SET success cannot supply the mandatory GET level.
+				// A delayed SET success cannot supply the mandatory GET value.
 				response->rememberAmbiguousStatus(0);
 				return false;
 			}
-			if (length == 4 && payload[2] == 0)
+			if (getTier && TierValues::getLength(length) && payload[2] == 0)
+			{
+				response->setTierResponse(TierValues::decode(payload, length));
+				return true;
+			}
+			if (getEfficiency && length == 4 && payload[2] == 0)
 			{
 				response->setEfficiencyLevel(payload[3]);
 				return true;
@@ -407,6 +420,8 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 		payload[2] == 0)
 	{
 		// Section 22.4.1.1.19: bit 8 of the big-endian capability bitmap (bytes 12-15).
+		m_tierSupport = payloadLength < 15 ? Support::Unknown :
+			(payload[14] & 2) ? Support::Supported : Support::Unsupported;
 		m_efficiencySupport = payloadLength < 15 ? Support::Unknown :
 			(payload[13] & 1) ? Support::Supported : Support::Unsupported;
 	}
@@ -552,10 +567,14 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 			return;
 		}
 		const auto code = request->getMessageCode();
-		if ((code == MessageCode::GET_SGD_EFFICIENCY_LEVEL || code == MessageCode::SET_SGD_EFFICIENCY_LEVEL)
-			&& m_efficiencySupport != Support::Supported)
+		Support capability = Support::Supported;
+		if (code == MessageCode::GET_SGD_EFFICIENCY_LEVEL || code == MessageCode::SET_SGD_EFFICIENCY_LEVEL)
+			capability = m_efficiencySupport;
+		if (code == MessageCode::GET_TIER_REQUEST || code == MessageCode::SET_TIER_REQUEST)
+			capability = m_tierSupport;
+		if (capability != Support::Supported)
 		{
-			request->setResponseCode(m_efficiencySupport == Support::Unknown ?
+			request->setResponseCode(capability == Support::Unknown ?
 				ResponseCode::CAPABILITY_UNKNOWN : ResponseCode::CAPABILITY_UNSUPPORTED);
 			return;
 		}
@@ -672,7 +691,7 @@ bool CEA2045Device::start()
 
 	m_shutdown = false;
 
-	m_dataLinkSupport = m_intermediateSupport = m_efficiencySupport = Support::Unknown;
+	m_dataLinkSupport = m_intermediateSupport = m_efficiencySupport = m_tierSupport = Support::Unknown;
 	m_peerMaxPayloadBytes = 0;
 	m_discardUntilIdle = false;
 	m_recvThread = new thread(&CEA2045Device::recv, this);

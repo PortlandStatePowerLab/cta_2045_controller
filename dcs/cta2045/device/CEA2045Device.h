@@ -142,6 +142,7 @@ private:
 	Support m_dataLinkSupport = Support::Unknown;
 	Support m_intermediateSupport = Support::Unknown;
 	Support m_efficiencySupport = Support::Unknown;
+	Support m_tierSupport = Support::Unknown;
 	unsigned int m_peerMaxPayloadBytes = 0;
 	bool m_discardUntilIdle = false;
 

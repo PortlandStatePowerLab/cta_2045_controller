@@ -102,6 +102,7 @@
  */
 
 #include "ProcessMessageUCM.h"
+#include "../message/TierValues.h"
 #include "../util/Checksum.h"
 #include <cstring>
 
@@ -280,6 +281,14 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 					reinterpret_cast<cea2045IntermediateResponse *>(message));
 			linkLayer->sendLinkLayerAck();
 			return length == 3 || length == 9;
+		}
+
+		case IntermediateTypeCode::GET_SET_TIER_RESPONSE:
+		{
+			linkLayer->sendLinkLayerAck();
+			m_ucm->processTierReply(payload, length);
+			return length == 3 || (TierValues::getLength(length) &&
+				(payload[2] != 0 || TierValues::decode(payload, length).valid()));
 		}
 
 		case IntermediateTypeCode::SGD_EFFICIENCY_LEVEL_RESPONSE:

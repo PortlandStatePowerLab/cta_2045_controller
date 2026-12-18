@@ -18,6 +18,7 @@
 
 #include "controller/UCMImpl.h"
 #include "controller/TemperatureReadbacks.h"
+#include "controller/TierInput.h"
 #include "controller/CtaUtcClock.h"
 #include "controller/PowerLevelInput.h"
 #include "controller/RelativePriceInput.h"
@@ -1141,6 +1142,84 @@ static void checkEfficiencyLevel()
     unsetenv("CTA_RAW_MESSAGE_LOG_PATH");
 }
 
+static void checkTier()
+{
+    TierValues tier;
+    for (const auto input : {"", "7", "254", "-1", "1 -1", "0 4294967296", "2 0 7", "3 1 2 0", "1.5"})
+        assert(!parseTierInput(input, tier));
+    assert(parseTierInput("255", tier));
+    setenv("CTA_EVENT_LOG_PATH", "tier_events.csv", 1);
+    setenv("CTA_RAW_MESSAGE_LOG_PATH", "tier_raw.csv", 1);
+    setenv("CTA_DEVICE_INFO_LOG_PATH", "tier_device.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
+    auto blocked = [&](ResponseCode expected) {
+        port.sent.clear();
+        auto get = device.intermediateGetTier();
+        device.processNextRequest();
+        assert(get.get().responesCode == expected);
+        auto set = device.intermediateSetTier(tier);
+        device.processNextRequest();
+        assert(set.get().responesCode == expected && port.sent.empty());
+    };
+    auto run = [&](std::future<ResponseCodes> result, std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(8, 2, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        device.processNextRequest();
+        assert(port.sent.size() == 1 + replies.size());
+        for (size_t i = 1; i < port.sent.size(); ++i) assert(port.sent[i] == Bytes({6, 0}));
+        return result.get();
+    };
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
+    Bytes info(15, 0);
+    info[0] = 1;
+    info[1] = 0x81;
+    info[13] = 1;
+    run(device.intermediateGetDeviceInformation(), {info});
+    blocked(ResponseCode::CAPABILITY_UNSUPPORTED);
+    info[14] = 2;
+    run(device.intermediateGetDeviceInformation(), {info});
+    const Bytes success{3, 0x81, 0};
+    const Bytes full{3, 0x81, 0, 6, 0xFF, 0xFF, 0xFF, 0xFF, 255};
+    const Bytes temp{3, 0x84, 1};
+    auto set = run(device.intermediateSetTier(tier), {success});
+    assert(set.responesCode == ResponseCode::OK && set.intermediateResponseCode == 0);
+    assert(port.sent.front() == makeFrame(8, 2, {3, 1, 0, 255}));
+    assert(parseTierInput("0 16909060", tier));
+    run(device.intermediateSetTier(tier), {success});
+    assert(port.sent.front() == makeFrame(8, 2, {3, 1, 0, 0, 1, 2, 3, 4}));
+    assert(parseTierInput("6 4294967295 255", tier));
+    auto rejected = run(device.intermediateSetTier(tier), {full, temp, {3, 0x81, 2}});
+    assert(port.sent.front() == makeFrame(8, 2, {3, 1, 0, 6, 255, 255, 255, 255, 0, 255}));
+    assert(rejected.hasIntermediateResponseCode && rejected.intermediateResponseCode == 2);
+    const auto read = run(device.intermediateGetTier(), {success, temp, full});
+    assert(port.sent.front() == makeFrame(8, 2, {3, 1}));
+    assert(read.tier.current == 6 && read.tier.expiration == 4294967295LL && read.tier.next == 255);
+    const auto noTier = run(device.intermediateGetTier(), {{3, 0x81, 0, 255}});
+    assert(noTier.tier.current == 255 && noTier.tier.expiration == -1 && noTier.tier.next == -1);
+    const auto zero = run(device.intermediateGetTier(), {{3, 0x81, 0, 0, 0, 0, 0, 0}});
+    assert(zero.tier.current == 0 && zero.tier.expiration == 0 && zero.tier.next == -1);
+    assert(run(device.intermediateGetPresentTemperature(), {full, temp}).intermediateResponseCode == 1);
+    assert(run(device.intermediateGetTier(), {{3, 0x81, 1}}).intermediateResponseCode == 1);
+    for (const Bytes& bad : {success, Bytes{3, 0x81}, Bytes{3, 0x81, 0, 7}, Bytes{3, 0x81, 0, 1, 2},
+            Bytes{3, 0x81, 0, 1, 0, 0, 0, 1, 8}, Bytes{3, 0x81, 0, 0, 0, 0, 0, 0, 0, 0}})
+        assert(run(device.intermediateGetTier(), {bad}).responesCode == ResponseCode::INVALID_RESPONSE);
+    std::ifstream raw("tier_raw.csv");
+    std::ostringstream contents;
+    contents << raw.rdbuf();
+    assert(contents.str().find("get_set_tier_reply,4,03 81 00 FF") != std::string::npos);
+    unsetenv("CTA_RAW_MESSAGE_LOG_PATH");
+}
+
 static void checkFrameLog()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
@@ -1215,4 +1294,5 @@ int main()
     checkAdvancedLoadUp();
     checkTemperatureReadbacks();
     checkEfficiencyLevel();
+    checkTier();
 }

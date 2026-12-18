@@ -103,6 +103,7 @@
 
 #include "CEA2045DeviceUCM.h"
 #include "message/SetAdvancedLoadUp.h"
+#include "message/SetTier.h"
 #include <stdexcept>
 #include "message/RelativePriceGroup.h"
 #include "message/SetUtcTime.h"
@@ -124,6 +125,16 @@ CEA2045DeviceUCM::~CEA2045DeviceUCM()
 }
 
 //======================================================================================
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetTier()
+{
+	return queueRequest(new Intermediate(MessageCode::GET_TIER_REQUEST, GET_SET, TIER));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetTier(const TierValues& tier)
+{
+	return queueRequest(new SetTier(tier));
+}
 
 std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetSgdEfficiencyLevel()
 {

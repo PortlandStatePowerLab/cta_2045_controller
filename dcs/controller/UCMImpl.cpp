@@ -8,6 +8,7 @@
  */
 
 #include "UCMImpl.h"
+#include "TierInput.h"
 #include "CtaUtcClock.h"
 #include "CtaEventLog.h"
 #include "CtaRawMessageLog.h"
@@ -191,6 +192,8 @@ const char* messageCodeName(cea2045::MessageCode code)
 		return "get_sgd_efficiency_level";
 	case cea2045::MessageCode::SET_SGD_EFFICIENCY_LEVEL:
 		return "set_sgd_efficiency_level";
+	case cea2045::MessageCode::GET_TIER_REQUEST: return "get_tier";
+	case cea2045::MessageCode::SET_TIER_REQUEST: return "set_tier";
 	case cea2045::MessageCode::DEVICE_INFORMATION_REQUEST:
 		return "device_information";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST:
@@ -262,6 +265,8 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::GET_SGD_EFFICIENCY_LEVEL:
 	case cea2045::MessageCode::SET_SGD_EFFICIENCY_LEVEL:
 	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST: return "1";
+	case cea2045::MessageCode::GET_TIER_REQUEST:
+	case cea2045::MessageCode::SET_TIER_REQUEST: return "3";
 	case cea2045::MessageCode::SET_UTC_TIME_REQUEST: return "2";
 	case cea2045::MessageCode::START_CYCLING_REQUEST:
 	case cea2045::MessageCode::TERMINATE_CYCLING_REQUEST: return "4";
@@ -820,6 +825,20 @@ void UCMImpl::processSetAdvancedLoadUpResponse(
 }
 
 //======================================================================================
+
+void UCMImpl::processTierReply(const unsigned char* payload, unsigned short length)
+{
+	logCtaRawMessage("inbound", "get_set_tier_reply", payload, length);
+	const auto tier = cea2045::TierValues::decode(payload, length);
+	const string name = length >= 3 ? intermediateResponseCodeName(payload[2]) : "";
+	const string status = length != 3 && !cea2045::TierValues::getLength(length) ? "invalid_length" :
+		payload[2] != 0 ? name : length == 3 ? "status_only" : tier.valid() ? "success" : "invalid_tier";
+	const string details = tier.current >= 0 ? tierDetails(tier) : "payload_length=" + to_string(length);
+	LOG(INFO) << "Tier reply: " << status << " " << details;
+	logCtaEvent("intermediate_response", "inbound", "get_set_tier", status,
+		tier.current >= 0 ? to_string(tier.current) : "", details, "", "device_response",
+		"3", "129", "", "", "", "", length >= 3 ? to_string(payload[2]) : "", name);
+}
 
 void UCMImpl::processEfficiencyReply(const unsigned char* payload, unsigned short length)
 {

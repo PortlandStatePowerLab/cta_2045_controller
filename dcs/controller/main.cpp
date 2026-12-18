@@ -10,6 +10,7 @@
 #include "PowerLevelInput.h"
 #include "RelativePriceInput.h"
 #include "SetpointInput.h"
+#include "TierInput.h"
 #include "TemperatureReadbacks.h"
 
 #include <easylogging++.h>
@@ -261,6 +262,41 @@ static bool parseDecimalByte(const string& token, unsigned char& value)
 		return false;
 	value = static_cast<unsigned char>(parsed);
 	return true;
+}
+
+static void tierCommand(ICEA2045DeviceUCM& device, const TierValues* requested)
+{
+	const string command = requested ? "set_tier" : "get_tier";
+	const string argument = requested ? to_string(requested->current) : "";
+	const string details = requested ? tierDetails(*requested) : "";
+	logCtaEvent(requested ? "command_sent" : "query_sent", "outbound", command, "pending",
+		argument, details, "", "interactive", "3", "1");
+	try
+	{
+		const auto reply = requested ? device.intermediateSetTier(*requested).get()
+			: device.intermediateGetTier().get();
+		const string status = queryCompletion(reply);
+		const bool read = reply.tier.valid();
+		logCtaEvent(requested ? "command_completed" : "query_completed", "outbound", command, status,
+			read ? to_string(reply.tier.current) : argument, read ? tierDetails(reply.tier) : details,
+			"", "interactive", "3", "1",
+			reply.responesCode == ResponseCode::NAK ? to_string(static_cast<int>(reply.nak)) : "",
+			"", "", "", reply.hasIntermediateResponseCode ? to_string(reply.intermediateResponseCode) : "",
+			reply.hasIntermediateResponseCode ? intermediateResponseCodeName(reply.intermediateResponseCode) : "");
+		cout << "Tier " << (requested ? "SET" : "GET") << ": " << status;
+		if (read) cout << " " << tierDetails(reply.tier);
+		if (reply.responesCode == ResponseCode::CAPABILITY_UNKNOWN)
+			cout << " (device capability bitmap unavailable)";
+		if (reply.responesCode == ResponseCode::CAPABILITY_UNSUPPORTED)
+			cout << " (capability bit 1 is clear)";
+		cout << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent(requested ? "command_exception" : "query_exception", "outbound", command,
+			"error", argument, error.what(), "", "interactive", "3", "1");
+		cout << "Tier request failed: " << error.what() << endl;
+	}
 }
 
 static void efficiencyCommand(ICEA2045DeviceUCM& device, bool setting, unsigned char requested)
@@ -637,6 +673,8 @@ int main(int argc, char* argv[])
 		cout<<"Y- Terminate autonomous cycling\n";
 		cout<<"t- Get present temperature\n";
 		cout<<"b- Read temperature setpoints and current offset\n";
+		cout<<"k- Get Tier\n";
+		cout<<"K- Set Tier\n";
 		cout<<"i- Get SGD efficiency level\n";
 		cout<<"I- Set SGD efficiency level\n";
 		cout<<"j- Get temperature setpoints\n";
@@ -933,6 +971,24 @@ int main(int argc, char* argv[])
 				break;
 			}
 
+			case 'k':
+				tierCommand(*device, nullptr);
+				break;
+			case 'K':
+			{
+				cout << "Enter tier (0-6 or 255 for none), optionally expiration (UTC seconds since "
+					 << "2000-01-01) and next tier. Example: 2 900000000 3\n> ";
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				TierValues tier;
+				if (!parseTierInput(input, tier))
+				{
+					cout << "Invalid tier or expiration. No command sent." << endl;
+					break;
+				}
+				tierCommand(*device, &tier);
+				break;
+			}
 			case 'i':
 				efficiencyCommand(*device, false, 0);
 				break;
