@@ -104,6 +104,8 @@
 #ifndef ICOMMUNICATIONPORT_H_
 #define ICOMMUNICATIONPORT_H_
 
+enum class PortState { Ready, Disconnected, Unverified, Waiting, RetryFailed, IdentityMismatch, Reopened };
+
 class ICommunicationPort
 {
 
@@ -112,6 +114,7 @@ public:
 	ICommunicationPort(){}
 	virtual ~ICommunicationPort(){}
 
+	virtual PortState servicePort() { return PortState::Ready; }
 	virtual bool open() = 0;
 	virtual void close() = 0;
 

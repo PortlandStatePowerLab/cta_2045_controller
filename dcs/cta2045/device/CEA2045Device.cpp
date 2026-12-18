@@ -792,6 +792,30 @@ void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 {
 	checkSilence();
 	constexpr unsigned int receivePollMs = 100;
+	// Only reopen between exchanges. Never carry a partial frame or a queued
+	// command across a change of serial descriptor.
+	const auto port = m_linkLayer->servicePort();
+	if (port != PortState::Ready)
+	{
+		if (port == PortState::Disconnected || port == PortState::Unverified ||
+			port == PortState::Reopened)
+		{
+			m_requestHandler.setOffline(true);
+			if (receiveBuffer.getNumBytes())
+				SerialFrameLog::received(receiveBuffer.getBuffer(), receiveBuffer.getNumBytes(), "discarded");
+			receiveBuffer.reset();
+			m_discardUntilIdle = false;
+			resetNegotiation();
+			m_receiveTimer.reset();
+			if (port == PortState::Reopened) m_requestHandler.setOffline(false);
+		}
+		if (port != PortState::Waiting) m_processMessage->portChanged(port);
+		if (port != PortState::Reopened)
+		{
+			this_thread::sleep_for(chrono::milliseconds(receivePollMs));
+			return;
+		}
+	}
 	if (m_discardUntilIdle)
 	{
 		const auto bytesRead = m_linkLayer->recv(receiveBuffer, receivePollMs);

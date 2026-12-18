@@ -133,6 +133,7 @@ private:
 public:
 	LinkLayerCommImpl(ICommunicationPort *communicationPort);
 	virtual ~LinkLayerCommImpl();
+	PortState servicePort() override { return m_communicationPort->servicePort(); }
 
 	virtual int sendRequest(const unsigned char *buffer, int length);
 	virtual int sendResponse(const unsigned char *buffer, int length);

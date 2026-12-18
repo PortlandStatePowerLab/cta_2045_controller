@@ -32,7 +32,10 @@ class UCMImpl : public cea2045::IUCM
 private:
 	CommunicationHealth m_health;
 	std::function<bool()> restoreBaud;
-	std::atomic<unsigned> silenceResets{0};
+	std::atomic<unsigned> peerResets{0};
+	unsigned portRetries = 0;
+	PortState lastPortState = PortState::Ready;
+	void invalidatePeer();
 	mutex m_commodityLogMutex;
     mutex m_startupInfoMutex;
     string m_publicDeviceInfo;
@@ -48,7 +51,8 @@ private:
 public:
 	explicit UCMImpl(std::function<bool()> restoreDefaultBaud = {});
 	bool takeSilenceReset() override;
-	unsigned resetGeneration() const { return silenceResets.load(); }
+	void portChanged(PortState state) override;
+	unsigned resetGeneration() const { return peerResets.load(); }
 	virtual CommunicationHealth::Time communicationTime() const { return CommunicationHealth::Clock::now(); }
     int offsetSupport()
     {
@@ -58,6 +62,7 @@ public:
     void finishStartupSetpoints(const string& status);
 	virtual ~UCMImpl();
 
+	void finishCommunication() const { m_health.finish(communicationTime()); }
 	unsigned recoveryGeneration() const { return m_health.recoveryGeneration(); }
 	void observeCommunication(cea2045::CommunicationSignal signal) override
 	{

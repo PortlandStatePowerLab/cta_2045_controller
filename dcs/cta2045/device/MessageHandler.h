@@ -121,9 +121,11 @@ private:
 	std::unique_ptr<Message> m_activeRequest;
 	std::deque<std::unique_ptr<Message>> m_requests;
 	std::mutex m_mutex;
+	bool offline = false;
 
 public:
 	MessageHandler();
+	void setOffline(bool value);
 	virtual ~MessageHandler();
 
 	std::future<ResponseCodes> queueRequest(std::unique_ptr<Message> request);

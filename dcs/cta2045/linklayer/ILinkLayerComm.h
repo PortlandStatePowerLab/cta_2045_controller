@@ -117,6 +117,7 @@ class ILinkLayerComm : public ILinkLayerCommSend, public ILinkLayerCommRecv
 public:
 	ILinkLayerComm() {};
 	virtual ~ILinkLayerComm() {};
+	virtual PortState servicePort() { return PortState::Ready; }
 };
 
 } /* namespace cea2045 */

@@ -17,6 +17,8 @@ public:
     explicit CommunicationHealth(Time start = Clock::now()) : lastContact(start) {}
 
     // The service loop consumes this generation without touching worker-owned timers.
+    // Reopening a descriptor permits discovery but does not prove peer contact.
+    void portReopened() { ++generation; awaitingContact = true; }
     unsigned recoveryGeneration() const { return generation.load(); }
 
     // Consume exactly once, even if contact returns between serial worker polls.
@@ -26,6 +28,15 @@ public:
         const bool due = resetPending;
         resetPending = false;
         return due;
+    }
+
+    // Called once after the serial worker joins. Never manufacture a recovery
+    // when an operator stops a run during a communication problem.
+    void finish(Time now = Clock::now()) const
+    {
+        const char* status = silent || failures ? "link_unresolved" :
+            timeouts ? "response_unresolved" : contacted ? "contact_observed" : "no_contact";
+        record("communication_summary", status, now);
     }
 
     void observe(Signal signal, Time now = Clock::now())
@@ -42,17 +53,22 @@ public:
         {
         case Signal::Tick:
             return;
+        case Signal::PortLost:
         case Signal::SendError:
         case Signal::NoAck:
             if (++failures == 1 && !silent)
             {
                 troubleSince = now;
-                record("communication_degraded", signal == Signal::NoAck ? "no_ack" : "send_error", now);
+                record("communication_degraded", signal == Signal::NoAck ? "no_ack" :
+                    signal == Signal::PortLost ? "port_lost" : "send_error", now);
             }
             return;
         case Signal::ResponseTimeout:
             if (++timeouts == 1)
+            {
+                timeoutSince = now;
                 record("response_missing", "timeout", now);
+            }
             return;
         default:
             break;
@@ -64,7 +80,7 @@ public:
         if (silent || failures)
         {
             // Ignore an isolated missed ACK amid otherwise normal exchanges.
-            if (silent || failures >= 2 || now - lastContact >= std::chrono::seconds(30))
+            if (!awaitingContact && (silent || failures >= 2 || now - lastContact >= std::chrono::seconds(30)))
                 ++generation;
             lastRestored = now;
             ++restorations;
@@ -73,6 +89,7 @@ public:
         else if (!contacted)
             record("communication_established", source, now);
 
+        awaitingContact = false;
         contacted = true;
         lastContact = now;
         silent = false;
@@ -100,14 +117,15 @@ private:
             + " reply_timeouts=" + std::to_string(timeouts)
             + " last_application_ms_ago=" + (applicationSeen ? elapsed(now, lastApplication) : "none")
             + " restorations=" + std::to_string(restorations);
+        if (timeouts) details += " response_gap_ms=" + elapsed(now, timeoutSince);
         if (silent || failures) details += " trouble_ms=" + elapsed(now, troubleSince);
         if (restorations) details += " last_restore_ms_ago=" + elapsed(now, lastRestored);
         logCtaEvent(event, "internal", "communication_health", reason, "", details, "", "controller");
     }
 
     std::atomic<unsigned> generation{0};
-    Time lastContact, lastApplication{}, troubleSince{}, lastRestored{};
+    Time lastContact, lastApplication{}, troubleSince{}, timeoutSince{}, lastRestored{};
     unsigned failures = 0, timeouts = 0, restorations = 0;
-    bool resetPending = false;
+    bool awaitingContact = false, resetPending = false;
     bool contacted = false, applicationSeen = false, silent = false;
 };

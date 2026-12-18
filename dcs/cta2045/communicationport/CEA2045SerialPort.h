@@ -111,7 +111,8 @@
 #include <fcntl.h>
 #include <termios.h>
 #include <unistd.h>
-#include <sys/select.h>
+#include <chrono>
+#include <sys/types.h>
 #include "../communicationport/ICommunicationPort.h"
 
 
@@ -124,19 +125,27 @@ private:
 	std::string m_serialPort;
 	int m_cea2045_fd;
 
-	struct termios m_tio;
+	std::string m_identity, m_returnPath;
+	bool m_disconnected = false;
+	std::chrono::steady_clock::time_point m_retryAt{};
 
 	std::mutex m_mutex;
-	// condition_variable m_cv;
 
-	bool dataAvailable(int timeoutMS);
+	void disconnect();
+	PortState openPort(bool reconnect);
+
+protected:
+	virtual std::string adapterIdentity(dev_t device) const;
+	virtual std::chrono::steady_clock::time_point now() const { return std::chrono::steady_clock::now(); }
 
 public:
 	CEA2045SerialPort(std::string serialPort);
 	virtual ~CEA2045SerialPort();
 
-	bool open();
+	bool open() override;
+	PortState servicePort() override;
 	bool restoreDefaultBaud();
+	bool recoveryAvailable();
 	void close();
 
 	int send(const unsigned char *buffer, int length);

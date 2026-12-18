@@ -75,6 +75,34 @@ counts before clearing them. `restorations` counts observed returns of traffic,
 including first contact after startup trouble. It does not count retries.
 The time of actual equipment power loss cannot be inferred from silence.
 
+## Reviewing interruptions after a run
+
+After the serial worker stops, the controller writes a `communication_summary`
+row to `cta_events.csv` for that session. Open link and application issues
+retain their elapsed times and counts. An abrupt process exit may leave no
+summary. The CSV headers have not changed.
+
+The Python conformance report adds a **Communication Health** worksheet when
+the event log includes monitoring records. Older logs retain the original
+four sheets. Start with the following checks.
+
+1. Filter by status for unresolved issues and scheduled actions with no
+   outcome. A serial reopen alone does not confirm communication. A Link NAK
+   confirms contact but can still indicate rejection of a command.
+2. Compare the first and last observed Pacific timestamps with Event Timeline.
+   `elapsed_s` measures time from the warning or first missing reply to recovery
+   or session end. `silence_s` measures time since the preceding valid contact
+   or session start. If prolonged silence was the first warning, only the
+   silence duration is shown. Blank durations mean no reliable measurement.
+   Link and application periods can overlap. Do not add their durations.
+3. Match scheduled actions by `event_id` and command against Master Schedule.
+   The sheet includes recorded failures, missing outcomes and successful
+   actions overlapping warnings. Timing alone cannot establish why a command
+   failed. Actions never logged by the controller require separate review.
+4. Check Event Timeline for protocol resets, serial retries and rediscovery.
+   The health sheet shows the latest serial status and reopen attempt count.
+   The report does not automatically change a run's pass or fail result.
+
 ## Local reset after prolonged silence
 
 Under CTA-2045-B section 9.1.3 the serial worker resets local negotiation
@@ -93,7 +121,7 @@ commodity list after recovery.
 This local reset sends no Reboot, Factory Reset or load command. It preserves
 the open port, Sleep handling, outage history, log files and schedule. The
 existing Wake behavior and scheduler still apply. The reset itself never
-replays previous commands. A disconnected port requires separate recovery.
+replays previous commands. Serial-port recovery is described below.
 
 ## Automatic rediscovery
 
@@ -122,6 +150,42 @@ Filter `cta_events.csv` on source `rediscovery` to see attempts and results.
 No heater reboot, port reopening, schedule rewriting or replay of earlier
 commands is performed by rediscovery. The normal scheduler still dispatches
 due rows. Check the event log for missed or unsuccessful test commands.
+
+## USB serial-port recovery
+
+At startup the controller still opens `/dev/ttyUSB0`. Verify the physical
+station assignment before starting the test. A failed initial open exits
+with a nonzero status. In `cta_events.csv`, inspect the `serial_open` details.
+
+- `recovery=identity_verified` means Linux provided a USB serial number,
+  vendor, product, interface and physical USB path for the initial adapter.
+  Keep that adapter on the same physical USB port. The controller uses its
+  initial `/dev/serial/by-id/` alias when available so a changed tty number
+  can be followed. Without an alias it retries only the original tty path.
+- `recovery=identity_unavailable` means the initial connection can be used,
+  but automatic reopening is disabled. After disconnection, verify the
+  adapter and station assignment before restarting the controller.
+
+A hangup or hard serial I/O failure closes the descriptor. A normal read
+timeout leaves it open. On disconnect, the controller discards incomplete
+frames, clears negotiated peer information and closes any unfinished
+commodity row. Queued and newly submitted requests fail with `send_error`
+while offline. The existing scheduler continues to consume due rows.
+Review the test timeline for commands that failed during the outage.
+
+With a verified identity the controller retries every five seconds. It
+checks identity before opening and again before configuring the descriptor.
+A mismatched adapter receives no controller commands. Matching relies on
+the USB identifiers supplied by Linux. It cannot distinguish cloned serial
+numbers on the same USB port or identify a heater swapped behind an adapter.
+No USB serial number is written to the event log.
+
+Filter on `serial_recovery` for `disconnected`, `identity_unavailable`,
+`retry_failed`, `identity_mismatch` and `reopened`. Details include the
+attempt count. Repeated failures are summarized every twelve attempts.
+Reopening restores 19,200 baud and requests rediscovery subject to the
+normal cooldown and Sleep handling. Check `communication_restored` and
+`rediscovery_completed` to confirm the heater actually responded.
 
 ## Running the controller
 

@@ -275,7 +275,7 @@ enum class MessageCode
 // Observations from the serial worker. Sending a request is never proof of contact.
 enum class CommunicationSignal
 {
-	Tick, LinkAck, LinkNak, Frame, ApplicationSuccess, NoAck, ResponseTimeout, SendError
+	Tick, LinkAck, LinkNak, Frame, ApplicationSuccess, NoAck, ResponseTimeout, SendError, PortLost
 };
 
 enum class LinkLayerNakCode

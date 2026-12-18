@@ -336,6 +336,14 @@ static void checkCommunicationHealth()
     assert(events.find("trouble_ms=1019000") != std::string::npos);
     assert(events.find("last_application_ms_ago=1020000") != std::string::npos);
 
+    monitor.observe(Signal::ResponseTimeout, start + minutes(19));
+    monitor.observe(Signal::ResponseTimeout, start + minutes(20));
+    monitor.finish(start + minutes(21));
+    events = readLog("health_clock.csv");
+    assert(events.find("communication_summary,internal,communication_health,response_unresolved") != std::string::npos);
+    assert(events.find("response_gap_ms=120000") != std::string::npos);
+    assert(events.find("response_restored") == std::string::npos);
+
     setenv("CTA_EVENT_LOG_PATH", "health_wire.csv", 1);
     RecordingPort port({}, false);
     LinkLayerCommImpl transport(&port);
@@ -432,6 +440,84 @@ static void checkSilenceReset()
     assert(log.find("baud_restore_failed") != std::string::npos);
     unsetenv("CTA_COMMODITY_LOG_PATH");
     unsetenv("CTA_DEVICE_INFO_LOG_PATH");
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
+static void checkSerialRecovery()
+{
+    using namespace std::chrono;
+    setenv("CTA_EVENT_LOG_PATH", "port_events.csv", 1);
+    struct TestPort : CEA2045SerialPort {
+        TestPort() : CEA2045SerialPort("test_adapter") {}
+        steady_clock::time_point time{};
+        std::string identity = "original";
+        std::string adapterIdentity(dev_t) const override { return identity; }
+        steady_clock::time_point now() const override { return time; }
+    } port;
+    const auto attach = [] {
+        const int master = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        assert(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+        assert(symlink(ptsname(master), "test_adapter") == 0);
+        return master;
+    };
+    const int first = attach();
+    assert(port.open() && port.recoveryAvailable());
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    LinkLayerCommImpl transport(&port);
+    CEA2045DeviceUCM device(&transport, &processor);
+    ReceiveBuffer buffer(512);
+    unsigned char bytes[64] = {8, 2, 0};
+    assert(write(first, bytes, 3) == 3);
+    device.recvOne(buffer);
+    assert(buffer.getNumBytes() == 3);
+    close(first);
+    device.recvOne(buffer);
+    auto queued = device.basicShed(5);
+    device.recvOne(buffer);
+    assert(buffer.getNumBytes() == 0 && ucm.resetGeneration() == 1);
+    assert(queued.get().responesCode == ResponseCode::SEND_ERROR);
+    assert(device.basicShed(10).get().responesCode == ResponseCode::SEND_ERROR);
+    assert(unlink("test_adapter") == 0);
+    port.time += seconds(4);
+    assert(port.servicePort() == PortState::Waiting);
+    port.time += seconds(1);
+    device.recvOne(buffer);
+    const int second = attach();
+    port.identity = "other";
+    port.time += seconds(5);
+    device.recvOne(buffer);
+    assert(ucm.recoveryGeneration() == 0 && port.send(bytes, 1) == -1);
+    port.identity = "original";
+    assert(port.servicePort() == PortState::Waiting);
+    port.time += seconds(5);
+    device.recvOne(buffer);
+    assert(ucm.recoveryGeneration() == 1);
+    assert(read(second, bytes, sizeof(bytes)) < 0 && errno == EAGAIN);
+    auto blocked = device.intermediateGetCommodity();
+    device.processNextRequest();
+    assert(blocked.get().responesCode == ResponseCode::PAYLOAD_NOT_NEGOTIATED);
+    auto probe = device.querySuportDataLinkMessages();
+    assert(write(second, "\x06\x00", 2) == 2);
+    device.processNextRequest();
+    assert(probe.get().responesCode == ResponseCode::OK);
+    assert(ucm.recoveryGeneration() == 1);
+    const auto expected = makeFrame(8, 3, {});
+    assert(read(second, bytes, sizeof(bytes)) == static_cast<int>(expected.size()));
+    assert(std::equal(expected.begin(), expected.end(), bytes));
+    port.close();
+    port.identity.clear();
+    assert(port.open() && !port.recoveryAvailable());
+    close(second);
+    assert(port.recv(bytes, sizeof(bytes), 10) == 0);
+    assert(port.servicePort() == PortState::Unverified);
+    port.time += minutes(20);
+    assert(port.servicePort() == PortState::Waiting);
+    assert(unlink("test_adapter") == 0);
+    std::ifstream events("port_events.csv");
+    const std::string log(std::istreambuf_iterator<char>(events), {});
+    for (auto result : {"disconnected", "retry_failed", "identity_mismatch", "reopened"})
+        assert(log.find(std::string("serial_recovery,internal,serial_port,") + result) != std::string::npos);
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
 }
 
@@ -2050,6 +2136,7 @@ int main()
     checkCommunicationHealth();
     checkSilenceReset();
     checkDefaultBaud();
+    checkSerialRecovery();
     checkRediscovery();
     checkCommodityDiscovery();
     checkCommodityReads();

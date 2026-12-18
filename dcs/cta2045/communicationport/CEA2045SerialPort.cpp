@@ -102,6 +102,14 @@
  */
 
 #include "../communicationport/CEA2045SerialPort.h"
+#include <cerrno>
+#include <cstdlib>
+#include <dirent.h>
+#include <fstream>
+#include <limits.h>
+#include <poll.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 using namespace std;
 
@@ -117,34 +125,139 @@ CEA2045SerialPort::CEA2045SerialPort(string serialPort)
 
 CEA2045SerialPort::~CEA2045SerialPort()
 {
+	close();
 }
 
-/*********************************************************************************/
+static string attribute(const string& path)
+{
+	ifstream input(path);
+	string value;
+	getline(input, value);
+	return value;
+}
+
+string CEA2045SerialPort::adapterIdentity(dev_t device) const
+{
+	// Pin both USB topology/interface and the device serial. A ttyUSB number
+	// alone can be reassigned to a different station during hotplug.
+	const string sys = "/sys/dev/char/" + to_string(major(device)) + ":" +
+		to_string(minor(device)) + "/device";
+	char resolved[PATH_MAX];
+	if (!realpath(sys.c_str(), resolved)) return {};
+	string path(resolved), interface, port;
+	while (path.size() > 1)
+	{
+		if (port.empty()) port = attribute(path + "/port_number");
+		if (interface.empty()) interface = attribute(path + "/bInterfaceNumber");
+		const string vendor = attribute(path + "/idVendor");
+		if (!vendor.empty())
+		{
+			const string product = attribute(path + "/idProduct");
+			const string serial = attribute(path + "/serial");
+			if (serial.empty() || product.empty() || interface.empty()) return {};
+			return path + "/" + interface + "/" + port + "/" + vendor + "/" + product + "/" + serial;
+		}
+		path.resize(path.rfind('/'));
+	}
+	return {};
+}
+
+static string stablePath(dev_t device, const string& fallback)
+{
+	const string base = "/dev/serial/by-id/";
+	DIR* dir = opendir(base.c_str());
+	if (!dir) return fallback;
+	string result = fallback;
+	while (auto* entry = readdir(dir))
+	{
+		struct stat info{};
+		const string candidate = base + entry->d_name;
+		if (stat(candidate.c_str(), &info) == 0 && S_ISCHR(info.st_mode) && info.st_rdev == device)
+		{
+			result = candidate;
+			break;
+		}
+	}
+	closedir(dir);
+	return result;
+}
+
+PortState CEA2045SerialPort::openPort(bool reconnect)
+{
+	const string& path = reconnect ? m_returnPath : m_serialPort;
+	struct stat before{}, after{};
+	if (stat(path.c_str(), &before) != 0) return PortState::RetryFailed;
+	if (!S_ISCHR(before.st_mode)) { errno = ENOTTY; return PortState::RetryFailed; }
+	const string identity = adapterIdentity(before.st_rdev);
+	if (reconnect && (identity.empty() || identity != m_identity))
+		return PortState::IdentityMismatch;
+
+	const int fd = ::open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0) return PortState::RetryFailed;
+	if (fstat(fd, &after) != 0 || before.st_rdev != after.st_rdev ||
+		before.st_ino != after.st_ino || adapterIdentity(after.st_rdev) != identity)
+	{
+		::close(fd);
+		errno = ENODEV;
+		return PortState::IdentityMismatch;
+	}
+	termios settings{};
+	settings.c_cflag = B19200 | CS8 | CLOCAL | CREAD;
+	settings.c_iflag = IGNPAR;
+	settings.c_cc[VMIN] = 1;
+	if (tcsetattr(fd, TCSANOW, &settings) != 0 || tcflush(fd, TCIFLUSH) != 0 ||
+		tcgetattr(fd, &settings) != 0 || cfgetispeed(&settings) != B19200 ||
+		cfgetospeed(&settings) != B19200)
+	{
+		const int error = errno;
+		::close(fd);
+		errno = error ? error : EIO;
+		return PortState::RetryFailed;
+	}
+	m_cea2045_fd = fd;
+	if (!reconnect)
+	{
+		m_identity = identity;
+		m_returnPath = stablePath(after.st_rdev, path);
+	}
+	return reconnect ? PortState::Reopened : PortState::Ready;
+}
 
 bool CEA2045SerialPort::open()
 {
-	unique_lock<mutex> lock(m_mutex);
-
-	m_cea2045_fd = ::open(m_serialPort.c_str(), O_RDWR | O_NOCTTY | O_NDELAY); //Open in non blocking read/write mode
-
-	if (m_cea2045_fd == -1)
-		return false;
-
-	tcgetattr(m_cea2045_fd, &m_tio);
-
-	m_tio.c_cflag = B19200 | CS8 | CLOCAL | CREAD;		//<Set baud rate
-	m_tio.c_iflag = IGNPAR;
-	m_tio.c_oflag = 0;
-	m_tio.c_lflag = 0;
-
-	tcflush(m_cea2045_fd, TCIFLUSH);
-
-	tcsetattr(m_cea2045_fd, TCSANOW, &m_tio);
-
-	return true;
+	lock_guard<mutex> lock(m_mutex);
+	if (m_cea2045_fd >= 0) return true;
+	m_disconnected = false;
+	return openPort(false) == PortState::Ready;
 }
 
-/*********************************************************************************/
+bool CEA2045SerialPort::recoveryAvailable()
+{
+	lock_guard<mutex> lock(m_mutex);
+	return !m_identity.empty();
+}
+
+void CEA2045SerialPort::disconnect()
+{
+	::close(m_cea2045_fd);
+	m_cea2045_fd = -1;
+	m_disconnected = true;
+	m_retryAt = now() + chrono::seconds(5);
+}
+
+PortState CEA2045SerialPort::servicePort()
+{
+	lock_guard<mutex> lock(m_mutex);
+	if (m_cea2045_fd >= 0) return PortState::Ready;
+	if (m_disconnected)
+	{
+		m_disconnected = false;
+		return m_identity.empty() ? PortState::Unverified : PortState::Disconnected;
+	}
+	if (m_identity.empty() || now() < m_retryAt) return PortState::Waiting;
+	m_retryAt = now() + chrono::seconds(5);
+	return openPort(true);
+}
 
 bool CEA2045SerialPort::restoreDefaultBaud()
 {
@@ -163,55 +276,42 @@ bool CEA2045SerialPort::restoreDefaultBaud()
 
 void CEA2045SerialPort::close()
 {
-	unique_lock<mutex> lock(m_mutex);
-
-	::close(m_cea2045_fd);
+	lock_guard<mutex> lock(m_mutex);
+	if (m_cea2045_fd >= 0) ::close(m_cea2045_fd);
+	m_cea2045_fd = -1;
+	m_identity.clear();
+	m_disconnected = false;
 }
 
-/*********************************************************************************/
+static bool temporaryError()
+{
+	return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
+}
 
 int CEA2045SerialPort::send(const unsigned char *buffer, int length)
 {
-//	unique_lock<mutex> lock(m_mutex);
-
-	return write(m_cea2045_fd, buffer, length);
+	lock_guard<mutex> lock(m_mutex);
+	if (m_cea2045_fd < 0) return -1;
+	const int count = write(m_cea2045_fd, buffer, length);
+	if (count < 0 && !temporaryError()) disconnect();
+	return count;
 }
-
-/*********************************************************************************/
-
-bool CEA2045SerialPort::dataAvailable(int timeoutMS)
-{
-	fd_set rfds;
-	struct timeval tv;
-
-	FD_ZERO(&rfds);
-	FD_SET(m_cea2045_fd, &rfds);
-
-	tv.tv_sec = 0;
-	tv.tv_usec = 1000 * timeoutMS;
-
-	int retval = select(m_cea2045_fd + 1, &rfds, NULL, NULL, &tv);
-
-	if (retval == -1)
-		return false;
-
-	if (FD_ISSET(m_cea2045_fd, &rfds))
-		return true;
-
-	return false;
-}
-
-/*********************************************************************************/
 
 int CEA2045SerialPort::recv(unsigned char *buffer, int length, int waitMS)
 {
-	if (dataAvailable(waitMS))
+	lock_guard<mutex> lock(m_mutex);
+	if (m_cea2045_fd < 0) return 0;
+	pollfd descriptor{m_cea2045_fd, POLLIN, 0};
+	const int result = poll(&descriptor, 1, waitMS);
+	if (result == 0 || (result < 0 && temporaryError())) return 0;
+	if (result < 0 || (descriptor.revents & (POLLHUP | POLLERR | POLLNVAL)))
 	{
-		unique_lock<mutex> lock(m_mutex);
-
-		return read(m_cea2045_fd, buffer, length);
+		disconnect();
+		return 0;
 	}
-
+	const int count = read(m_cea2045_fd, buffer, length);
+	if (count > 0) return count;
+	if (count == 0 || !temporaryError()) disconnect();
 	return 0;
 }
 

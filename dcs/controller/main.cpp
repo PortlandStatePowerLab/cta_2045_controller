@@ -829,15 +829,20 @@ int main(int argc, char* argv[])
 
 	if (!sp.open())
 	{
-		LOG(ERROR) << "failed to open serial port: " << strerror(errno);
+		const string error = strerror(errno);
+		LOG(ERROR) << "failed to open serial port: " << error;
 		logCtaEvent(
 			"serial_open", "internal", "serial_port", "error",
-			"/dev/ttyUSB0", strerror(errno), "", "controller");
-		return 0;
+			"/dev/ttyUSB0", error, "", "controller");
+		SerialFrameLog::stop();
+		return 1;
 	}
 	logCtaEvent(
 		"serial_open", "internal", "serial_port", "ok",
-		"/dev/ttyUSB0", "", "", "controller");
+		"/dev/ttyUSB0", sp.recoveryAvailable() ? "recovery=identity_verified" :
+			"recovery=identity_unavailable", "", "controller");
+	if (!sp.recoveryAvailable())
+		LOG(WARNING) << "USB adapter identity unavailable. Automatic serial reopening disabled.";
 
 	// Keep the port, host schedule and log writers alive across protocol sessions.
 	SessionResult session;
@@ -1531,6 +1536,7 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 	if (!ucm.restart && automaticOutsideComm && !reportedDisconnected)
 		reportOutsideCommunication(*device, OutsideCommuncatonStatusCode::No, "shutdown");
 	device->shutDown();
+	ucm.finishCommunication();
 	return ucm.restart ? SessionResult::Restart : SessionResult::Quit;
 }
 

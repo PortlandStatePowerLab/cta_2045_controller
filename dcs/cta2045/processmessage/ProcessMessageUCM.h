@@ -132,6 +132,7 @@ public:
 		m_ucm->processReboot(type, false, true);
 	}
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
+	void portChanged(PortState state) override { m_ucm->portChanged(state); }
 	bool takeSilenceReset() override { return m_ucm->takeSilenceReset(); }
 	void observeCommunication(CommunicationSignal signal) override
 	{

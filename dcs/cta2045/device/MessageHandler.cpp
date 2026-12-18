@@ -124,12 +124,27 @@ std::future<ResponseCodes> MessageHandler::queueRequest(std::unique_ptr<Message>
 
 	std::future<ResponseCodes> f = request->getFuture();
 
-	m_requests.push_back(std::move(request));
+	if (offline)
+		request->setResponseCode(ResponseCode::SEND_ERROR);
+	else
+		m_requests.push_back(std::move(request));
 
 	return f;
 }
 
 //======================================================================================
+
+void MessageHandler::setOffline(bool value)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	offline = value;
+	if (offline)
+	{
+		for (auto& request : m_requests)
+			request->setResponseCode(ResponseCode::SEND_ERROR);
+		m_requests.clear();
+	}
+}
 
 std::unique_ptr<Message> MessageHandler::getNextRequest()
 {

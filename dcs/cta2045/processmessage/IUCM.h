@@ -116,6 +116,8 @@
 #include "../message/CEA2045MessageGetUTCTimeResponse.h"
 #include "../message/CEA2045MessageGetAdvancedLoadUpResponse.h"
 
+#include "../communicationport/ICommunicationPort.h"
+
 namespace cea2045 {
 
 class IUCM
@@ -130,6 +132,7 @@ public:
 	virtual void processMaxPayloadResponse(MaxPayloadLengthCode maxPayload) = 0;
 	virtual void processDeviceInfoResponse(cea2045DeviceInfoResponse *message) = 0;
 	virtual void processSetCapabilityBitmapResponse(cea2045IntermediateResponse *) {}
+	virtual void portChanged(PortState) {}
 	virtual bool takeSilenceReset() { return false; }
 	virtual void observeCommunication(CommunicationSignal) {}
 	virtual void processIndividualCommodity(cea2045CommodityResponse*, int) {}

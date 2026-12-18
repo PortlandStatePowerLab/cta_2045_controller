@@ -113,6 +113,8 @@
 #include "../message/CEA2045MessageSetTemperatureOffsetRequest.h"
 #include "../message/CEA2045MessageGetUTCTimeResponse.h"
 
+#include "../communicationport/ICommunicationPort.h"
+
 namespace cea2045 {
 
 class IProcessMessage {
@@ -120,6 +122,7 @@ public:
 	IProcessMessage() {};
 	virtual ~IProcessMessage() {};
 
+	virtual void portChanged(PortState) {}
 	virtual bool takeSilenceReset() { return false; }
 	virtual void observeCommunication(CommunicationSignal) {}
 	virtual void processMatchedCommodity(cea2045MessageHeader*, int) {}

@@ -146,6 +146,7 @@ def main():
                 if proc.poll() is None:
                     proc.kill()
         assert (work / "events.csv").read_text().count(",session_reset,") == 2
+        assert (work / "events.csv").read_text().count(",communication_summary,") == 3
         schedule = work / "schedule.csv"
         original = "time,command,argument,event_id,value,units,efficiency\n4102444800,s,1,future,,,\n"
         schedule.write_text(original)

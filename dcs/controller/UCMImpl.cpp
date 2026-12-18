@@ -440,6 +440,16 @@ bool UCMImpl::takeSilenceReset()
 	if (!m_health.takeSilenceReset(communicationTime()))
 		return false;
 	const bool baudOk = !restoreBaud || restoreBaud();
+	invalidatePeer();
+	logCtaEvent("protocol_reset", "internal", "communication_health",
+		baudOk ? "defaults_restored" : "baud_restore_failed", "",
+		"silence_over_15_minutes payload=unnegotiated capabilities=unknown",
+		"", "controller");
+	return true;
+}
+
+void UCMImpl::invalidatePeer()
+{
 	{
 		lock_guard<mutex> guard(m_startupInfoMutex);
 		m_offsetSupport = -1;
@@ -456,12 +466,37 @@ bool UCMImpl::takeSilenceReset()
 			m_commodityRowPending = false;
 		}
 	}
-	++silenceResets;
-	logCtaEvent("protocol_reset", "internal", "communication_health",
-		baudOk ? "defaults_restored" : "baud_restore_failed", "",
-		"silence_over_15_minutes payload=unnegotiated capabilities=unknown",
-		"", "controller");
-	return true;
+	++peerResets;
+}
+
+void UCMImpl::portChanged(PortState state)
+{
+	const char* result;
+	switch (state)
+	{
+	case PortState::Disconnected:
+	case PortState::Unverified:
+		invalidatePeer();
+		portRetries = 0;
+		m_health.observe(cea2045::CommunicationSignal::PortLost, communicationTime());
+		result = state == PortState::Unverified ? "identity_unavailable" : "disconnected";
+		break;
+	case PortState::IdentityMismatch: result = "identity_mismatch"; break;
+	case PortState::RetryFailed: result = "retry_failed"; break;
+	case PortState::Reopened:
+		m_health.portReopened();
+		result = "reopened";
+		break;
+	default: return;
+	}
+	if (state == PortState::RetryFailed || state == PortState::IdentityMismatch || state == PortState::Reopened)
+		++portRetries;
+	// Record each change and one reminder per minute during a sustained outage.
+	if (state == lastPortState && portRetries % 12 != 0) return;
+	lastPortState = state;
+	LOG(INFO) << "Serial port: " << result;
+	logCtaEvent("serial_recovery", "internal", "serial_port", result, "",
+		"attempts=" + to_string(portRetries), "", "controller");
 }
 
 UCMImpl::~UCMImpl()
