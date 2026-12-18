@@ -5,9 +5,10 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
 `/dev/ttyUSB0`).
 
 - `main.cpp` opens the serial connection, runs the command loop, and processes
-  scheduled commands. The schedule is checked once per second, independently
-  of the periodic queries. Commodity data is requested every 60 seconds and
-  operational state is requested every 30 seconds.
+  scheduled commands. The service loop checks the schedule before periodic
+  work and normally waits one second between passes. It can wake earlier
+  for a pending retry. Commodity and temperature reads run every 60 seconds
+  and operational state every 30 seconds.
 - `UCMImpl.cpp` and `UCMImpl.h` handle responses received from the water heater.
 - `logs/cta_events.csv` records Pacific timestamps for command dispatch and
   completion, link/application ACK or NAK callbacks, operational states, and
@@ -173,6 +174,23 @@ plus the exchanges themselves, before scheduled processing begins. Existing
 schedule timestamps stay fixed. Check for overdue commands after slow startup.
 The four-minute heartbeat, hourly Simple Time Sync, Wake refresh and
 one-minute Set UTC Time failure handling are separate from these retries.
+
+## Periodic read retries
+
+For periodic Commodity Read, Present Temperature and Operational State,
+each missing Link ACK, Invalid Byte NAK (01) or Checksum Error NAK (03)
+can schedule a retry after 100–2,000 ms, up to three retries per poll.
+`poll_retry` in `cta_events.csv` gives the next attempt number and selected
+delay. The poll has one `query_sent` and one final completion or exception.
+Python therefore sees a failed state query only after the poll ends.
+Individual link failures remain visible in communication health reporting.
+
+When commodity and state polls coincide, the state query waits for the
+commodity attempts to finish so it can close the measurement row. This
+can delay a state reading. A retry does not move the next regular deadline.
+Pending retries end on shutdown, an observed pause, a peer reset or the
+next poll boundary. No application error or missing application response
+triggers a periodic retry.
 
 ## Automatic rediscovery
 

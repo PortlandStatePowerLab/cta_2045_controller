@@ -17,6 +17,7 @@
 #include "PreferenceInput.h"
 #include "TemperatureReadbacks.h"
 #include "Rediscovery.h"
+#include "ReadRetry.h"
 
 #include <easylogging++.h>
 
@@ -30,7 +31,6 @@
 #include <thread>
 #include <chrono>
 #include <atomic>
-#include <random>
 #include <array>
 
 //#include <QCoreApplication>
@@ -122,22 +122,17 @@ string scheduledCommandOpcode1(char cmd)
 	}
 }
 
-// Section 6.1.5.2. Keep retries at startup so normal traffic cannot be replayed.
+// Startup discovery can wait here. Periodic reads defer to the service loop.
 static bool retryDiscovery(const ResponseCodes& result, int attempt, const char* command,
 	const atomic<bool>& stop)
 {
-	if (attempt >= 4 || stop)
-		return false;
-	const bool corrupt = result.responesCode == ResponseCode::NAK &&
-		(result.nak == LinkLayerNakCode::INVALID_BYTE || result.nak == LinkLayerNakCode::CHECKSUM_ERROR);
-	if (!corrupt && result.responesCode != ResponseCode::NO_ACK_RECEIVED)
+	if (stop || !retryReadLink(result, attempt))
 		return false;
 
-	static mt19937 generator(random_device{}());
-	const auto delay = chrono::milliseconds(uniform_int_distribution<int>(100, 2000)(generator));
+	const auto delay = readRetryDelay();
 	logCtaEvent("discovery_retry", "internal", command, responseCodeName(result.responesCode),
 		to_string(attempt + 1), "delay_ms=" + to_string(delay.count()), "", "startup",
-		"", "", corrupt ? to_string(static_cast<int>(result.nak)) : "");
+		"", "", result.responesCode == ResponseCode::NAK ? to_string(static_cast<int>(result.nak)) : "");
 	const auto until = chrono::steady_clock::now() + delay;
 	while (!stop && chrono::steady_clock::now() < until)
 		this_thread::sleep_until(min(until, chrono::steady_clock::now() + chrono::milliseconds(50)));
@@ -182,19 +177,60 @@ static bool probeMessageType(ICEA2045DeviceUCM& device, bool dataLink, const ato
 	return true;
 }
 
-ResponseCodes collectPresentTemperature(shared_ptr<ICEA2045DeviceUCM> dev)
+static void finishPoll(PeriodicRead& poll, const ResponseCodes& result)
 {
-    const string command = "get_present_temperature";
-    const string opcode2 = "4";
-    const string source = "periodic";
-    logCtaEvent("query_sent", "outbound", command, "pending", "", "", "", source, "3", opcode2);
-    const ResponseCodes result = dev->intermediateGetPresentTemperature().get();
     const bool hasCode = result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode;
-    logCtaEvent("query_completed", "outbound", command, queryCompletion(result),
-        "", "", "", source, "3", opcode2, "", "", "", "",
-        hasCode ? to_string(static_cast<int>(result.intermediateResponseCode)) : "",
+    const bool nak = result.responesCode == ResponseCode::NAK;
+    const bool appNak = result.responesCode == ResponseCode::APPLICATION_NAK;
+    // Preserve "ok" for Commodity and "success" for Present Temperature.
+    const bool temperature = string(poll.command) == "get_present_temperature";
+    const string status = hasCode && (temperature || result.intermediateResponseCode)
+        ? intermediateResponseCodeName(result.intermediateResponseCode) : responseCodeName(result.responesCode);
+    logCtaEvent("query_completed", "outbound", poll.command, status,
+        "", "", "", "periodic", poll.opcode1, poll.opcode2,
+        nak ? to_string(static_cast<int>(result.nak)) : appNak ? to_string(result.applicationNakReason) : "",
+        "", "", "", hasCode ? to_string(result.intermediateResponseCode) : "",
         hasCode ? intermediateResponseCodeName(result.intermediateResponseCode) : "");
-    return result;
+    poll.attempt = 0;
+}
+
+template<class Request>
+static void servicePoll(PeriodicRead& poll, UCMImpl& ucm, Request request)
+{
+    using Clock = PeriodicRead::Clock;
+    const auto now = Clock::now();
+    if (poll.pending() && (ucm.stopService || ucm.grid.paused() ||
+            poll.generation != ucm.resetGeneration() || now >= poll.next))
+        finishPoll(poll, poll.failure);
+    if (ucm.stopService || ucm.grid.paused() || !poll.due(now)) return;
+    poll.begin(now, ucm.resetGeneration());
+    if (poll.attempt == 1)
+        logCtaEvent("query_sent", "outbound", poll.command, "pending",
+            "", "", "", "periodic", poll.opcode1, poll.opcode2);
+    try
+    {
+        const auto result = request();
+        if (!ucm.stopService && !ucm.grid.paused() && poll.generation == ucm.resetGeneration() &&
+            retryReadLink(result, poll.attempt))
+        {
+            const auto delay = readRetryDelay();
+            if (poll.defer(result, Clock::now(), delay))
+            {
+                logCtaEvent("poll_retry", "internal", poll.command, responseCodeName(result.responesCode),
+                    to_string(poll.attempt + 1), "delay_ms=" + to_string(delay.count()), "", "periodic",
+                    poll.opcode1, poll.opcode2, result.responesCode == ResponseCode::NAK
+                        ? to_string(static_cast<int>(result.nak)) : "");
+                return;
+            }
+        }
+        finishPoll(poll, result);
+    }
+    catch (const exception& error)
+    {
+        poll.attempt = 0;
+        logCtaEvent("query_exception", "outbound", poll.command, "error",
+            "", error.what(), "", "periodic", poll.opcode1, poll.opcode2);
+    }
 }
 
 static void reportOutsideCommunication(
@@ -1649,11 +1685,11 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
     time_t now;
     string header,line,lines;
     const chrono::seconds schedulerInterval(1);
-    const chrono::seconds commodityInterval(60);
     bool presentTemperatureNotImplemented = false;
-    const chrono::seconds operationalStateInterval(30);
-    chrono::steady_clock::time_point nextCommodityRead = chrono::steady_clock::now();
-    chrono::steady_clock::time_point nextOperationalStateRead = chrono::steady_clock::now();
+    const auto firstPoll = chrono::steady_clock::now();
+    PeriodicRead commodity("get_commodity", "6", "0", 60, firstPoll);
+    PeriodicRead temperature("get_present_temperature", "3", "4", 60, firstPoll);
+    PeriodicRead state("query_operational_state", "18", "0", 30, firstPoll);
     const chrono::minutes outsideCommInterval(4);
     auto nextOutsideComm = chrono::steady_clock::now();
     auto refreshOutsideCommunication = [&] {
@@ -1875,89 +1911,17 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	if (!stop && !grid.paused() && chrono::steady_clock::now() >= nextUtcSync)
 		nextUtcSync = syncUtcTime(*dev, "periodic");
 
-	// Commodity polling uses a 60-second clock while operational-state polling
-	// uses a 30-second clock.
-	if (!stop && !grid.paused() && chrono::steady_clock::now() >= nextCommodityRead)
-	{
-	    // dev->intermediateGetDeviceInformation().get();
-	    logCtaEvent(
-	        "query_sent", "outbound", "get_commodity", "pending",
-	        "", "", "", "periodic", "6", "0");
-	    try
-	    {
-	        ResponseCodes commodityResult = dev->intermediateGetCommodity().get();
-			string completionResult = responseCodeName(commodityResult.responesCode);
-			string intermediateCode;
-			string intermediateName;
-			if (commodityResult.responesCode == ResponseCode::OK
-					&& commodityResult.hasIntermediateResponseCode)
-			{
-				intermediateCode = to_string(
-					static_cast<int>(commodityResult.intermediateResponseCode));
-				intermediateName = intermediateResponseCodeName(
-					commodityResult.intermediateResponseCode);
-				if (commodityResult.intermediateResponseCode != 0x00)
-					completionResult = intermediateName;
-			}
-	        logCtaEvent(
-	            "query_completed", "outbound", "get_commodity",
-	            completionResult,
-	            "", "", "", "periodic", "6", "0",
-				"", "", "", "", intermediateCode, intermediateName);
-	    }
-	    catch (const exception& error)
-	    {
-	        logCtaEvent(
-	            "query_exception", "outbound", "get_commodity", "error",
-	            "", error.what(), "", "periodic", "6", "0");
-	    }
-        if (!stop && !grid.paused() && !presentTemperatureNotImplemented)
-        {
-            try
-            {
-                const ResponseCodes temperature = collectPresentTemperature(dev);
-                presentTemperatureNotImplemented = temperature.responesCode == ResponseCode::OK
-                    && temperature.hasIntermediateResponseCode
-                    && temperature.intermediateResponseCode == 0x01;
-            }
-            catch (const exception& error)
-            {
-                logCtaEvent("query_exception", "outbound", "get_present_temperature", "error",
-                    "", error.what(), "", "periodic", "3", "4");
-            }
-        }
-	    nextCommodityRead += commodityInterval;
-	    if (nextCommodityRead <= chrono::steady_clock::now())
-	        nextCommodityRead = chrono::steady_clock::now() + commodityInterval;
-	}
-
-	if (!stop && !grid.paused() && chrono::steady_clock::now() >= nextOperationalStateRead)
-	{
-	    logCtaEvent(
-	        "query_sent", "outbound", "query_operational_state", "pending",
-	        "", "", "", "periodic", "18", "0");
-	    try
-	    {
-	        ResponseCodes stateResult = dev->basicQueryOperationalState().get();
-	        logCtaEvent(
-	            "query_completed", "outbound", "query_operational_state",
-	            responseCodeName(stateResult.responesCode),
-	            "", "", "", "periodic", "18", "0",
-	            stateResult.responesCode == ResponseCode::APPLICATION_NAK
-	                ? to_string(stateResult.applicationNakReason) : "");
-	    }
-	    catch (const exception& error)
-	    {
-	        logCtaEvent(
-	            "query_exception", "outbound", "query_operational_state", "error",
-	            "", error.what(), "", "periodic", "18", "0");
-	    }
-
-	    nextOperationalStateRead += operationalStateInterval;
-	    if (nextOperationalStateRead <= chrono::steady_clock::now())
-	        nextOperationalStateRead = (
-	            chrono::steady_clock::now() + operationalStateInterval);
-	}
+        servicePoll(commodity, ucm, [&] { return dev->intermediateGetCommodity().get(); });
+        if (!presentTemperatureNotImplemented)
+            servicePoll(temperature, ucm, [&] {
+                auto result = dev->intermediateGetPresentTemperature().get();
+                presentTemperatureNotImplemented = result.responesCode == ResponseCode::OK &&
+                    result.hasIntermediateResponseCode && result.intermediateResponseCode == 0x01;
+                return result;
+            });
+        // A state reply closes the commodity CSV row. Keep that order on retry.
+        if (!commodity.pending() || state.pending())
+            servicePoll(state, ucm, [&] { return dev->basicQueryOperationalState().get(); });
         if (!stop && !grid.paused() && rediscovery.poll(*dev, ucm.recoveryGeneration()))
         {
             presentTemperatureNotImplemented = false;
@@ -1965,6 +1929,11 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
             nextUtcSync = chrono::steady_clock::now();
             if (automaticOutsideComm) nextOutsideComm = chrono::steady_clock::now();
         }
-        this_thread::sleep_for(schedulerInterval);
+        auto wake = chrono::steady_clock::now() + schedulerInterval;
+        for (auto* poll : {&commodity, &temperature, &state})
+            if (poll->pending()) wake = min(wake, poll->retryAt);
+        this_thread::sleep_until(wake);
     }
+    for (auto* poll : {&commodity, &temperature, &state})
+        if (poll->pending()) finishPoll(*poll, poll->failure);
 }

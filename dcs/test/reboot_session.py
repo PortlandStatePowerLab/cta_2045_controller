@@ -106,6 +106,12 @@ def exercise_discovery(proc, port, late):
                 offline.append((kind, payload))
                 continue
             seen.append((kind, payload[:2]))
+            if not late and seen.count(seen[-1]) == 1:
+                if seen[-1] == (2, bytes([6, 0])):
+                    continue  # Lost ACK, no measurement yet.
+                if seen[-1] in [(2, bytes([3, 4])), (1, bytes([18, 0]))]:
+                    os.write(port, bytes([21, 3]))
+                    continue
             reply = b""
             if kind == 1:
                 assert payload[0] == 18, seen
@@ -114,7 +120,13 @@ def exercise_discovery(proc, port, late):
                 assert payload == bytes([24, 0])
                 reply = packet(3, bytes([25, 5]))
             elif kind == 2 and payload:
-                if payload == bytes([1, 1]):
+                if payload[:2] == bytes([6, 0]):
+                    reply = packet(2, bytes([6, 128, 0, 0]) + bytes(12))
+                    # A repeated reply must not publish another CSV row.
+                    reply += reply
+                elif payload[:2] == bytes([3, 4]):
+                    reply = packet(2, bytes([3, 132, 0, 0, 1, 0, 0, 20]))
+                elif payload == bytes([1, 1]):
                     if not late and seen.count((2, payload)) == 1:
                         os.write(port, bytes([21, 3]))
                         continue
@@ -122,7 +134,9 @@ def exercise_discovery(proc, port, late):
                 else:
                     reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
             os.write(port, bytes([6, 0]) + reply)
-            if (2, bytes([3, 3])) in seen and (2, bytes([2, 0])) in seen:
+            if (late and (2, bytes([3, 3])) in seen and (2, bytes([2, 0])) in seen) or (
+                not late and seen.count((1, bytes([18, 0]))) == 2 and seen.count((2, bytes([3, 4]))) == 2
+            ):
                 proc.stdin.write(b"q\n")
                 proc.stdin.flush()
     assert proc.returncode == 0
@@ -166,6 +180,7 @@ def main():
         original = "time,command,argument,event_id,value,units,efficiency\n4102444800,s,1,future,,,\n"
         schedule.write_text(original)
         for late in (False, True):
+            env["CTA_COMMODITY_LOG_PATH"] = str(work / "measurements.csv")
             path = work / ("late.csv" if late else "information.csv")
             env["CTA_EVENT_LOG_PATH"] = str(path)
             with subprocess.Popen([work / "controller", "--schedule", "--outside-comm=manual",
@@ -178,7 +193,15 @@ def main():
                         proc.kill()
             assert schedule.read_text() == original
             if not late:
-                assert path.read_text().count(",discovery_retry,internal,device_information,") == 1
+                events = path.read_text()
+                assert events.count(",discovery_retry,internal,device_information,") == 1
+                for command in ("get_commodity", "get_present_temperature", "query_operational_state"):
+                    assert events.count(",poll_retry,internal," + command + ",") == 1
+                    assert events.count(",query_completed,outbound," + command + ",") == 1
+                assert ",query_completed,outbound,query_operational_state,ok," in events
+                rows = (work / "measurements.csv").read_text().splitlines()
+                assert len(rows) == 2 and rows[1].endswith(",1"), rows
+                print("PASS: periodic retries, one state completion and one commodity row")
                 print("PASS: Device Information retry without UTC replay")
         events = (work / "late.csv").read_text()
         retries = [line for line in events.splitlines() if ",discovery_retry," in line]

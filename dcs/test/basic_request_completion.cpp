@@ -19,6 +19,7 @@
 
 #include "controller/UCMImpl.h"
 #include "controller/Rediscovery.h"
+#include "controller/ReadRetry.h"
 #include "controller/TemperatureReadbacks.h"
 #include "controller/TierInput.h"
 #include "controller/ActivationInput.h"
@@ -1605,6 +1606,41 @@ static void checkApplicationTiming()
     assert(port.waits.at(1) > 2900 && port.waits[1] <= 3000);
 }
 
+static void checkPeriodicReadRetries()
+{
+    using namespace std::chrono;
+    const PeriodicRead::Time start{};
+    ResponseCodes result{};
+    result.responesCode = ResponseCode::NO_ACK_RECEIVED;
+    for (int secondsBetween : {30, 60}) {
+        PeriodicRead poll("test", "", "", secondsBetween, start);
+        for (int i = 1; i <= 4; ++i) {
+            const auto now = start + seconds(i - 1);
+            assert(poll.due(now));
+            poll.begin(now, 4);
+            assert(poll.attempt == i && poll.generation == 4);
+            assert(poll.defer(result, now, seconds(1)) == (i < 4));
+            if (i < 4) assert(!poll.due(now + milliseconds(999)));
+            assert(poll.next == start + seconds(secondsBetween));
+        }
+        poll.attempt = 0;
+        assert(!poll.due(poll.next - milliseconds(1)));
+        poll.begin(poll.next, 5);
+        assert(!poll.defer(result, poll.next - milliseconds(100), milliseconds(100)));
+    }
+    for (auto code : {ResponseCode::TIMEOUT, ResponseCode::APPLICATION_NAK,
+                      ResponseCode::SEND_ERROR, ResponseCode::INVALID_RESPONSE,
+                      ResponseCode::BAD_CRC, ResponseCode::OK}) {
+        result.responesCode = code;
+        assert(!retryReadLink(result, 1));
+    }
+    result.responesCode = ResponseCode::NAK;
+    for (int i = 0; i <= 7; ++i) {
+        result.nak = static_cast<LinkLayerNakCode>(i);
+        assert(retryReadLink(result, 1) == (i == 1 || i == 3));
+    }
+}
+
 static void checkFailedRequestWrites()
 {
     struct FailedPort : RecordingPort {
@@ -2371,6 +2407,7 @@ int main()
 {
     checkChecksumAlignment();
     checkFailedRequestWrites();
+    checkPeriodicReadRetries();
     checkApplicationTiming();
     assert(exchange(false, {{APP_ACK, SHED}}).responesCode == ResponseCode::OK);
     assert(exchange(false, {{APP_ACK, LOADUP}}).responesCode == ResponseCode::TIMEOUT);

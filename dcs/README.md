@@ -169,10 +169,20 @@ wait before another attempt. The receiver stays active during the wait.
 Maximum payload negotiation retains its existing retry on a missing
 Data Link reply after attempts one and two within the same four-attempt cap.
 
-No generic retry runs in the serial queue. Polling, scheduled commands,
-SETs, grouped pricing and Wake refresh keep their existing behavior.
+No generic retry runs in the serial queue. Scheduled commands, SETs,
+grouped pricing and Wake refresh keep their existing behavior.
 The Linux pseudo-terminal test in `test/reboot_session.py` covers discovery
 failures, session restart and schedule preservation.
+
+### Periodic read retries
+
+Only the periodic all-commodity, present-temperature and operational-state
+reads use the same four-attempt cap and randomized Link retry rules.
+Application timeouts, Application NAKs, malformed replies and write failures
+end the poll. Interactive reads and event-driven readbacks are unchanged.
+The service loop checks the schedule before retrying. Each poll keeps its
+original 60 or 30 second cadence. A retry never carries into the next poll.
+Actual send times depend on serial traffic and service-loop availability.
 
 ### Request write failures
 
