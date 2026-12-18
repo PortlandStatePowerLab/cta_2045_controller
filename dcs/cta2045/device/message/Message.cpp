@@ -140,6 +140,16 @@ void Message::setResponseCode(
 
 //======================================================================================
 
+void Message::setEfficiencyLevel(unsigned char level)
+{
+	ResponseCodes result{};
+	result.responesCode = ResponseCode::OK;
+	result.nak = LinkLayerNakCode::NONE;
+	result.hasIntermediateResponseCode = true;
+	result.efficiencyLevel = level;
+	m_promise.set_value(result);
+}
+
 void Message::setResponseCodeNak(LinkLayerNakCode nak)
 {
 	ResponseCodes responesCodes;

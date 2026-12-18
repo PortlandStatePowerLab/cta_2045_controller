@@ -108,6 +108,8 @@ enter. The supported commands are as follows:
 c:	basic Critical Peak Event with param = 5
 e:	basic End Shed Event with param = 0
 g:	basic Grid Emergency Event with param = 5
+i:	Get SGD Efficiency Level
+I:	Set SGD Efficiency Level (prompts for 0 through 10)
 l:	basic Load Up Event with param = 5
 n:	basic Next Relative Price Event with param = 153 (approx 4x)
 o:	basic Outside CommConnection Status with param = 1
@@ -157,6 +159,29 @@ fields are omitted. To retain the previous diagnostic columns locally, set
 exists; this file must not be published. The conformance runner supplies both
 paths and the anonymous equipment ID. Rebuild the controller to use this schema.
 Raw message logs are separate from this CSV filtering.
+
+### SGD efficiency level
+
+Use `i` to read the current level. Use uppercase `I` to set it, then enter
+a decimal integer from 0 through 10 at the prompt. Use `i` again to check
+the reported level after a change. Both commands are manual.
+
+| Level | Meaning |
+| --- | --- |
+| 0 | Off, if supported |
+| 1–9 | Least to most efficient. Manufacturers define the operating modes. |
+| 10 | Vacation, if supported |
+
+These commands affect the device's operating mode independently of the
+efficiency suggestion in an Advanced Load Up event. The controller requires
+a successful Device Information reply with capability bit 8 set before
+transmitting either command. A clear bit produces `capability_unsupported`.
+A missing bitmap produces `capability_unknown`. Support for GET alone is
+valid. A SET may return `command_not_implemented` while GET remains available.
+
+Look for `get_sgd_efficiency_level` and `set_sgd_efficiency_level` in
+`cta_events.csv`. The argument column contains the returned GET level or
+requested SET level. The raw reply label is `sgd_efficiency_level_reply`.
 
 ### Temperature observations
 

@@ -127,6 +127,8 @@ public:
 
 	virtual ~CEA2045DeviceUCM();
 
+	std::future<ResponseCodes> intermediateGetSgdEfficiencyLevel() override;
+	std::future<ResponseCodes> intermediateSetSgdEfficiencyLevel(unsigned char level) override;
 	std::future<ResponseCodes> intermediateGetDeviceInformation();
 	std::future<ResponseCodes> intermediateSetUtcTime(
 		std::uint32_t seconds, std::int8_t zone, std::uint8_t dst) override;

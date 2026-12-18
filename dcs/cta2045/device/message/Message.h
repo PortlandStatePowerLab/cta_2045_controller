@@ -126,7 +126,9 @@ enum class ResponseCode
 	INTER_MESSAGE_TIMEOUT,
 	SEND_ERROR,
 	PAYLOAD_NOT_NEGOTIATED,
-	MESSAGE_TYPE_UNSUPPORTED
+	MESSAGE_TYPE_UNSUPPORTED,
+	CAPABILITY_UNKNOWN,
+	CAPABILITY_UNSUPPORTED
 };
 
 struct ResponseCodes
@@ -137,6 +139,7 @@ struct ResponseCodes
 	unsigned char intermediateResponseCode;
 	unsigned char applicationNakReason;
 	std::vector<unsigned char> temperaturePayload;
+	int efficiencyLevel = -1; // Present only for a successful SGD efficiency GET.
 };
 
 class Message
@@ -166,6 +169,7 @@ public:
 			m_ambiguousStatus = code;
 	}
 	int ambiguousStatus() const { return m_ambiguousStatus; }
+	void setEfficiencyLevel(unsigned char level);
 	void setResponseCodeNak(LinkLayerNakCode nak);
 
 	std::future<ResponseCodes> getFuture();

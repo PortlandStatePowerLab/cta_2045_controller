@@ -1058,6 +1058,89 @@ static void checkTemperatureReadbacks()
     assert(dev.requests == std::vector<int>{-2});
 }
 
+static void checkEfficiencyLevel()
+{
+    setenv("CTA_EVENT_LOG_PATH", "efficiency_events.csv", 1);
+    setenv("CTA_RAW_MESSAGE_LOG_PATH", "efficiency_raw.csv", 1);
+    setenv("CTA_DEVICE_INFO_LOG_PATH", "efficiency_device.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    negotiatePayload(device, port);
+    const auto exchangeFrames = [&](std::future<ResponseCodes> result, std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& payload : replies)
+        {
+            auto frame = makeFrame(8, 2, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        device.processNextRequest();
+        assert(port.sent.size() == 1 + replies.size());
+        for (size_t i = 1; i < port.sent.size(); ++i)
+            assert(port.sent[i] == Bytes({6, 0}));
+        return result.get();
+    };
+    const auto blocked = [&](ResponseCode code) {
+        port.sent.clear();
+        auto get = device.intermediateGetSgdEfficiencyLevel();
+        device.processNextRequest();
+        assert(get.get().responesCode == code);
+        auto set = device.intermediateSetSgdEfficiencyLevel(5);
+        device.processNextRequest();
+        assert(set.get().responesCode == code && port.sent.empty());
+    };
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
+    Bytes info(15, 0);
+    info[0] = 1;
+    info[1] = 0x81;
+    info[14] = 0xFF; // Lower capability bits alone must not enable this command.
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    blocked(ResponseCode::CAPABILITY_UNSUPPORTED);
+    info[13] = 1;
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    const Bytes success{1, 0x82, 0};
+    const Bytes level{1, 0x82, 0, 9};
+    const Bytes temperature{3, 0x84, 1};
+    for (unsigned char value = 0; value <= 10; ++value)
+    {
+        const auto get = exchangeFrames(device.intermediateGetSgdEfficiencyLevel(), {{1, 0x82, 0, value}});
+        assert(get.responesCode == ResponseCode::OK && get.efficiencyLevel == value);
+        assert(port.sent.front() == makeFrame(8, 2, {1, 2}));
+        const auto set = exchangeFrames(device.intermediateSetSgdEfficiencyLevel(value), {success});
+        assert(set.responesCode == ResponseCode::OK && set.hasIntermediateResponseCode);
+        assert(set.intermediateResponseCode == 0 && set.efficiencyLevel == -1);
+        assert(port.sent.front() == makeFrame(8, 2, {1, 2, value}));
+    }
+    bool rejected = false;
+    try { device.intermediateSetSgdEfficiencyLevel(11); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    const auto readOnly = exchangeFrames(device.intermediateSetSgdEfficiencyLevel(2), {level, {1, 0x82, 1}});
+    assert(readOnly.intermediateResponseCode == 1 && readOnly.efficiencyLevel == -1);
+    const auto read = exchangeFrames(device.intermediateGetSgdEfficiencyLevel(), {temperature, success, level});
+    assert(read.efficiencyLevel == 9);
+    const auto other = exchangeFrames(device.intermediateGetPresentTemperature(), {level, temperature});
+    assert(other.intermediateResponseCode == 1);
+    for (const Bytes& bad : {success, Bytes{1, 0x82}, Bytes{1, 0x82, 0, 11}, Bytes{1, 0x82, 0, 2, 0}})
+    {
+        const auto result = exchangeFrames(device.intermediateGetSgdEfficiencyLevel(), {bad});
+        assert(result.responesCode == ResponseCode::INVALID_RESPONSE && result.efficiencyLevel == -1);
+    }
+    const auto error = exchangeFrames(device.intermediateGetSgdEfficiencyLevel(), {{1, 0x82, 5}});
+    assert(error.intermediateResponseCode == 5 && error.efficiencyLevel == -1);
+    info.resize(3);
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
+    std::ifstream raw("efficiency_raw.csv");
+    std::ostringstream contents;
+    contents << raw.rdbuf();
+    assert(contents.str().find("sgd_efficiency_level_reply,4,01 82 00 09") != std::string::npos);
+    unsetenv("CTA_RAW_MESSAGE_LOG_PATH");
+}
+
 static void checkFrameLog()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
@@ -1131,4 +1214,5 @@ int main()
     checkDiscoveryPolicy();
     checkAdvancedLoadUp();
     checkTemperatureReadbacks();
+    checkEfficiencyLevel();
 }

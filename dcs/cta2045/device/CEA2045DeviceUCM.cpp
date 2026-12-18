@@ -103,6 +103,7 @@
 
 #include "CEA2045DeviceUCM.h"
 #include "message/SetAdvancedLoadUp.h"
+#include <stdexcept>
 #include "message/RelativePriceGroup.h"
 #include "message/SetUtcTime.h"
 
@@ -123,6 +124,18 @@ CEA2045DeviceUCM::~CEA2045DeviceUCM()
 }
 
 //======================================================================================
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetSgdEfficiencyLevel()
+{
+	return queueRequest(new Intermediate(MessageCode::GET_SGD_EFFICIENCY_LEVEL, 0x01, 0x02));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetSgdEfficiencyLevel(unsigned char level)
+{
+	if (level > 10)
+		throw std::invalid_argument("SGD efficiency level must be 0 through 10");
+	return queueRequest(new Intermediate(MessageCode::SET_SGD_EFFICIENCY_LEVEL, 0x01, 0x02, level));
+}
 
 std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetDeviceInformation()
 {

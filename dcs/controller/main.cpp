@@ -263,6 +263,40 @@ static bool parseDecimalByte(const string& token, unsigned char& value)
 	return true;
 }
 
+static void efficiencyCommand(ICEA2045DeviceUCM& device, bool setting, unsigned char requested)
+{
+	const string command = setting ? "set_sgd_efficiency_level" : "get_sgd_efficiency_level";
+	const string argument = setting ? to_string(requested) : "";
+	logCtaEvent(setting ? "command_sent" : "query_sent", "outbound", command, "pending",
+		argument, "", "", "interactive", "1", "2");
+	try
+	{
+		const auto reply = setting ? device.intermediateSetSgdEfficiencyLevel(requested).get()
+			: device.intermediateGetSgdEfficiencyLevel().get();
+		const string status = queryCompletion(reply);
+		const string value = reply.efficiencyLevel >= 0 ? to_string(reply.efficiencyLevel) : argument;
+		const bool hasCode = reply.hasIntermediateResponseCode;
+		logCtaEvent(setting ? "command_completed" : "query_completed", "outbound", command,
+			status, value, "", "", "interactive", "1", "2",
+			reply.responesCode == ResponseCode::NAK ? to_string(static_cast<int>(reply.nak)) : "",
+			"", "", "", hasCode ? to_string(reply.intermediateResponseCode) : "",
+			hasCode ? intermediateResponseCodeName(reply.intermediateResponseCode) : "");
+		cout << "SGD efficiency " << (setting ? "SET" : "GET") << ": " << status;
+		if (reply.efficiencyLevel >= 0) cout << ", level " << value;
+		if (reply.responesCode == ResponseCode::CAPABILITY_UNKNOWN)
+			cout << " (device capability bitmap unavailable)";
+		if (reply.responesCode == ResponseCode::CAPABILITY_UNSUPPORTED)
+			cout << " (capability bit 8 is clear)";
+		cout << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent(setting ? "command_exception" : "query_exception", "outbound", command,
+			"error", argument, error.what(), "", "interactive", "1", "2");
+		cout << "SGD efficiency request failed: " << error.what() << endl;
+	}
+}
+
 static void sendTemperatureOffset(TemperatureReadbacks& temperatures, ICEA2045DeviceUCM& device, const string& input)
 {
 	istringstream fields(input);
@@ -603,6 +637,8 @@ int main(int argc, char* argv[])
 		cout<<"Y- Terminate autonomous cycling\n";
 		cout<<"t- Get present temperature\n";
 		cout<<"b- Read temperature setpoints and current offset\n";
+		cout<<"i- Get SGD efficiency level\n";
+		cout<<"I- Set SGD efficiency level\n";
 		cout<<"j- Get temperature setpoints\n";
 		cout<<"w- Set temperature setpoints\n";
 		cout<<"u- Customer Override\n";
@@ -897,6 +933,23 @@ int main(int argc, char* argv[])
 				break;
 			}
 
+			case 'i':
+				efficiencyCommand(*device, false, 0);
+				break;
+			case 'I':
+			{
+				cout << "Set device efficiency (0=off, 1-9=least to most efficient, 10=vacation): ";
+				string input;
+				if (!getline(cin, input)) { shutdown = true; break; }
+				unsigned char level = 0;
+				if (!parseDecimalByte(input, level) || level > 10)
+				{
+					cout << "Enter an integer from 0 through 10. No command sent." << endl;
+					break;
+				}
+				efficiencyCommand(*device, true, level);
+				break;
+			}
 			case 'j':
 				cout << "Temperature setpoint GET: "
 					 << responseCodeName(device->intermediateGetSetPoint().get().responesCode)

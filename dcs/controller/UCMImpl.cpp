@@ -187,6 +187,10 @@ const char* messageCodeName(cea2045::MessageCode code)
 		return "power_level";
 	case cea2045::MessageCode::BASIC_CUSTOMER_OVERRIDE:
 		return "customer_override";
+	case cea2045::MessageCode::GET_SGD_EFFICIENCY_LEVEL:
+		return "get_sgd_efficiency_level";
+	case cea2045::MessageCode::SET_SGD_EFFICIENCY_LEVEL:
+		return "set_sgd_efficiency_level";
 	case cea2045::MessageCode::DEVICE_INFORMATION_REQUEST:
 		return "device_information";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST:
@@ -255,6 +259,8 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_PRESENT_RELATIVE_PRICE_REQUEST: return "7";
 	case cea2045::MessageCode::BASIC_NEXT_RELATIVE_PRICE_REQUEST: return "8";
 	case cea2045::MessageCode::BASIC_TIME_REMAINING_PRICE_REQUEST: return "9";
+	case cea2045::MessageCode::GET_SGD_EFFICIENCY_LEVEL:
+	case cea2045::MessageCode::SET_SGD_EFFICIENCY_LEVEL:
 	case cea2045::MessageCode::SET_CAPABILITY_BIT_REQUEST: return "1";
 	case cea2045::MessageCode::SET_UTC_TIME_REQUEST: return "2";
 	case cea2045::MessageCode::START_CYCLING_REQUEST:
@@ -814,6 +820,21 @@ void UCMImpl::processSetAdvancedLoadUpResponse(
 }
 
 //======================================================================================
+
+void UCMImpl::processEfficiencyReply(const unsigned char* payload, unsigned short length)
+{
+	logCtaRawMessage("inbound", "sgd_efficiency_level_reply", payload, length);
+	const string code = length >= 3 ? to_string(payload[2]) : "";
+	const string name = length >= 3 ? intermediateResponseCodeName(payload[2]) : "";
+	const string level = length == 4 ? to_string(payload[3]) : "";
+	const string status = (length != 3 && length != 4) ? "invalid_length" :
+		payload[2] != 0 ? name : length == 3 ? "status_only" :
+		payload[3] > 10 ? "reserved_level" : "success";
+	LOG(INFO) << "SGD efficiency reply: " << status << " level=" << level;
+	logCtaEvent("intermediate_response", "inbound", "sgd_efficiency_level", status, level,
+		"payload_length=" + to_string(length), "", "device_response", "1", "130",
+		"", "", "", "", code, name);
+}
 
 void UCMImpl::processAmbiguousLoadUpStatus(const unsigned char* payload)
 {

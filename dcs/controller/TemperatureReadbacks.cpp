@@ -176,6 +176,8 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::NO_ACK_RECEIVED: return "no_ack_received";
 	case ResponseCode::NAK: return "nak";
 	case ResponseCode::APPLICATION_NAK: return "application_nak";
+	case ResponseCode::CAPABILITY_UNKNOWN: return "capability_unknown";
+	case ResponseCode::CAPABILITY_UNSUPPORTED: return "capability_unsupported";
 	case ResponseCode::MESSAGE_TYPE_UNSUPPORTED: return "message_type_unsupported";
 	case ResponseCode::PAYLOAD_NOT_NEGOTIATED: return "payload_not_negotiated";
 	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload_too_large";

@@ -282,6 +282,13 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 			return length == 3 || length == 9;
 		}
 
+		case IntermediateTypeCode::SGD_EFFICIENCY_LEVEL_RESPONSE:
+		{
+			linkLayer->sendLinkLayerAck();
+			m_ucm->processEfficiencyReply(payload, length);
+			return length == 3 || (length == 4 && (payload[2] != 0 || payload[3] <= 10));
+		}
+
 		case IntermediateTypeCode::INFO_RESPONSE:
 		{
 			if (length < 3)
