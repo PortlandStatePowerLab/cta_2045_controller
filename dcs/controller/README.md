@@ -18,6 +18,9 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
   a per-run results directory.
   Operational-state rows include both the numeric code and its human-readable
   state name.
+- Serial trace privacy is automatic. See [Serial frame recording](../README.md#serial-frame-recording)
+  for the commissioning and pass-through masking rules. This applies to new
+  rows only. The optional private device information file remains restricted.
 - `logs/cta_raw_messages.csv` records the raw application payload of Advanced
   Load Up GET replies for byte-level auditing without adding noise to
   `cta_events.csv`. Set `CTA_RAW_MESSAGE_LOG_PATH` to place it in a per-run

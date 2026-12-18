@@ -452,10 +452,24 @@ offset as the event log. Configure the station for Pacific time.
   and the requested length. A successful write does not confirm delivery.
 - `bad_checksum`, `invalid_length`, `incomplete` and `discarded` record receive
   errors. Recovery rows may contain a chunk of data with no reliable boundary.
-- Device-information replies retain the opcodes and status. The remaining
-  payload bytes are masked as `XX` in both hex fields. Recovery fragments
-  following a possible oversized device-information reply are also masked.
-  Treat unrecognized traffic as potentially sensitive before sharing.
+- The recorder copies only the public prefix to its background queue.
+  Hidden bytes appear as `XX` in the hex columns, including the checksum of
+  sensitive frames. The `redacted` flag indicates whether any bytes were
+  withheld. A valid checksum can still be reported on a masked frame.
+- Device Information replies retain the opcodes and status. Set Activation
+  Status retains its public fields and masks any key.
+- Commissioning (`08 04`) retains the opcode and valid network or mode
+  selector. Network IDs, user IDs, passwords and unexpected trailing data
+  are masked. Defined two-byte control commands remain visible.
+- Pass-through (`09 xx`) retains the protocol identifier and length.
+  The entire encapsulated payload is masked and opcode columns are blank.
+  Valid zero-payload support queries remain visible. The controller still
+  rejects these unsupported message families.
+- Discarded fragments are fully masked. After a damaged sensitive RX frame,
+  unverified follow-on bytes can also be hidden until a complete frame
+  verifies. This can hide diagnostic bytes, including incoming link replies.
+  Unrecognizable or corrupted headers can prevent classification. Review
+  traces before sharing. This change does not sanitize older recordings.
 
 The recording thread flushes each row and drains on normal shutdown.
 An abrupt exit can lose queued records. File errors or queue exhaustion are

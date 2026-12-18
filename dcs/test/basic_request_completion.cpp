@@ -2065,6 +2065,100 @@ static void checkActivationStatus()
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
 }
 
+static void checkSensitiveFrameLog()
+{
+    setenv("CTA_SERIAL_FRAME_LOG_PATH", "sensitive_frames.csv", 1);
+    assert(SerialFrameLog::start());
+    const std::vector<Bytes> unsupported{{0x15, 0x06}};
+    const auto publicFrame = makeFrame(8, 1, {OPER_STATE_RESP, 1});
+    const auto boundary = [&] { SerialFrameLog::received(publicFrame.data(), publicFrame.size()); };
+    const auto testPrivate = [&](const Bytes& frame) {
+        assert(receive(frame) == unsupported);
+        const auto original = frame;
+        SerialFrameLog::transmitted(frame.data(), frame.size(), frame.size());
+        SerialFrameLog::transmitted(frame.data(), frame.size(), frame.size() - 3);
+        SerialFrameLog::received(frame.data(), frame.size() - 3, "incomplete");
+        assert(frame == original);
+        boundary();
+        auto bad = frame;
+        bad.back() ^= 1;
+        SerialFrameLog::received(bad.data(), bad.size(), "bad_checksum");
+        boundary();
+        bad[2] = 0x20;
+        SerialFrameLog::received(bad.data(), bad.size(), "invalid_length");
+        const Bytes fragment{0xDE, 0xAD, 0xBE, 0xEF};
+        SerialFrameLog::received(fragment.data(), fragment.size(), "discarded");
+        SerialFrameLog::received(fragment.data(), fragment.size(), "incomplete");
+        boundary();
+    };
+    for (unsigned char opcode = 1; opcode <= 3; ++opcode)
+        for (unsigned char scope = 0; scope <= 1; ++scope)
+            testPrivate(makeFrame(8, 4, {opcode, scope, 0xDE, 0xAD, 0xBE, 0xEF}));
+    for (unsigned char protocol = 1; protocol <= 12; ++protocol)
+    {
+        assert(receive(makeFrame(9, protocol, {})) == unsupported);
+        testPrivate(makeFrame(9, protocol, {0xDE, 0xAD, 0xBE, 0xEF}));
+    }
+    testPrivate(makeFrame(9, 0xFE, {0xDE, 0xAD, 0xBE, 0xEF}));
+    testPrivate(makeFrame(8, 4, {0xFE, 0xDE, 0xAD, 0xBE, 0xEF}));
+    testPrivate(makeFrame(8, 4, {4, 0, 0xDE, 0xAD, 0xBE, 0xEF}));
+    for (unsigned char opcode = 4; opcode <= 8; ++opcode)
+        assert(receive(makeFrame(8, 4, {opcode, 0})) == unsupported);
+    SerialFrameLog::stop();
+    unsetenv("CTA_SERIAL_FRAME_LOG_PATH");
+
+    std::ifstream input("sensitive_frames.csv");
+    std::string line;
+    assert(std::getline(input, line));
+    int pass = 0, credentials = 0, publicControls = 0, invalid = 0, partial = 0, discarded = 0;
+    while (std::getline(input, line))
+    {
+        assert(std::count(line.begin(), line.end(), ',') == 16);
+        std::istringstream stream(line);
+        std::vector<std::string> cells;
+        std::string cell;
+        while (std::getline(stream, cell, ',')) cells.push_back(cell);
+        assert(cells.size() == 17);
+        const auto& type = cells[3];
+        const auto& status = cells[14];
+        if (type == "basic" || type == "nak" || cells[6] == "0")
+        {
+            assert(cells[16] == "false");
+            continue;
+        }
+        if (type == "commissioning" && cells[6] == "2")
+        {
+            assert(cells[16] == "false" && cells[9] == cells[7] + " 00");
+            ++publicControls;
+            continue;
+        }
+        assert(cells[16] == "true");
+        for (int i : {7, 8, 9, 10, 13})
+            assert(cells[i].find("DE") == std::string::npos && cells[i].find("AD") == std::string::npos);
+        if (type == "pass_through")
+        {
+            assert(cells[7].empty() && cells[8].empty());
+            assert(cells[9].find("XX XX XX") == 0);
+            if (status == "complete") ++pass;
+        }
+        if (status == "complete" || status == "bad_checksum")
+        {
+            assert(cells[10] == "XX XX");
+            assert(cells[11] == (status == "complete" ? "true" : "false"));
+            if (status == "bad_checksum") ++invalid;
+            if (type == "commissioning" && cells[7] <= "03" && status == "complete")
+            {
+                assert(cells[9] == cells[7] + " " + cells[8] + " XX XX XX XX");
+                ++credentials;
+            }
+        }
+        if (status == "short_write") ++partial;
+        if (status == "discarded") { assert(cells[13] == "XX XX XX XX"); ++discarded; }
+    }
+    assert(pass == 26 && credentials == 12 && publicControls == 5);
+    assert(invalid == 21 && partial == 21 && discarded == 21);
+}
+
 static void checkFrameLog()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
@@ -2141,6 +2235,7 @@ int main()
     checkCommodityDiscovery();
     checkCommodityReads();
     checkFrameLog();
+    checkSensitiveFrameLog();
     checkPendingEvents();
     checkGridGuidance();
     checkPowerLevelRequest();
