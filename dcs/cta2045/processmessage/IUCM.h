@@ -130,6 +130,8 @@ public:
 	virtual void processMaxPayloadResponse(MaxPayloadLengthCode maxPayload) = 0;
 	virtual void processDeviceInfoResponse(cea2045DeviceInfoResponse *message) = 0;
 	virtual void processSetCapabilityBitmapResponse(cea2045IntermediateResponse *) {}
+	virtual bool takeSilenceReset() { return false; }
+	virtual void observeCommunication(CommunicationSignal) {}
 	virtual void processIndividualCommodity(cea2045CommodityResponse*, int) {}
 	virtual void processCommodityResponse(cea2045CommodityResponse *message) = 0;
 	virtual void processSetEnergyPriceResponse(cea2045IntermediateResponse *message) = 0;

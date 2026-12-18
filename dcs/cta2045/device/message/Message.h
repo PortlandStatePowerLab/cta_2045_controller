@@ -164,6 +164,13 @@ private:
 	std::promise<ResponseCodes> m_promise;
 	MessageCode m_messageCode;
 	int m_ambiguousStatus = -1;
+	bool m_successfulReply = false;
+	void complete(const ResponseCodes& result)
+	{
+		m_successfulReply = result.responesCode == ResponseCode::OK &&
+			(!result.hasIntermediateResponseCode || result.intermediateResponseCode == 0);
+		m_promise.set_value(result);
+	}
 
 public:
 	Message(MessageCode messageCode);
@@ -184,6 +191,7 @@ public:
 		if (m_ambiguousStatus <= 0)
 			m_ambiguousStatus = code;
 	}
+	bool successfulReply() const { return m_successfulReply; }
 	int ambiguousStatus() const { return m_ambiguousStatus; }
 	void setPreferenceResponse(const UserPreference& reply);
 	void setActivationResponse(const ActivationReply& reply);

@@ -120,6 +120,8 @@ public:
 	IProcessMessage() {};
 	virtual ~IProcessMessage() {};
 
+	virtual bool takeSilenceReset() { return false; }
+	virtual void observeCommunication(CommunicationSignal) {}
 	virtual void processMatchedCommodity(cea2045MessageHeader*, int) {}
 	virtual void processTemperatureGetStatus(const unsigned char*) {}
 	virtual void processAmbiguousLoadUpStatus(const unsigned char*) {}

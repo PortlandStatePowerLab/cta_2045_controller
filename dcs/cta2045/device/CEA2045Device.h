@@ -150,6 +150,8 @@ private:
 
 	enum class FrameResult { Incomplete, Processed, CompletedRequest };
 
+	void resetNegotiation();
+	void checkSilence();
 	void processRequest(cea2045MessageHeader *messageHeader);
 	bool processResponse(cea2045MessageHeader *messageHeader, Message *response);
 	FrameResult processReceiveBuffer(ReceiveBuffer &buffer, Message *pending = nullptr);
@@ -157,7 +159,7 @@ private:
 
 	bool waitForResponse(Message *message, ReceiveBuffer &buffer);
 	bool waitForAck(Message *message, ReceiveBuffer &buffer, MessageCode frameCode,
-		std::chrono::steady_clock::time_point *ackReceived = nullptr);
+		std::chrono::steady_clock::time_point *ackReceived = nullptr, bool sendFailed = false);
 
 	void recv();
 

@@ -41,6 +41,90 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
   optional for compatibility with older schedules.
 - `create_schedule.sh` creates a new schedule and archives the original entries.
 
+## Communication health
+
+Filter `cta_events.csv` on command `communication_health`. Monitoring is
+passive. It sends no probes and changes no schedules. The serial worker
+uses the monitor's prolonged silence signal to reset local protocol settings.
+Each protocol session starts with a fresh monitor.
+
+| Event | Meaning |
+| --- | --- |
+| `communication_established` | First contact without a preceding warning |
+| `communication_degraded` | First missed Link ACK or failed request write since contact |
+| `communication_lost` | More than 15 minutes of silence since contact or session start |
+| `protocol_reset` | Local protocol defaults applied, or a baud restoration error |
+| `communication_restored` | First link traffic after a warning or prolonged silence |
+| `response_missing` | First application reply timeout since a successful reply |
+| `response_restored` | Successful matched application reply after a timeout |
+
+A warning alone does not prove a disconnect. Contact means a correctly
+encoded Link ACK, a recognized Link NAK, or a complete checksum-valid
+frame. Application rejection still demonstrates link activity. Bad checksums,
+incomplete frames and outbound messages do not establish contact. Silence
+can also occur while a device sleeps. Check the surrounding events before
+drawing conclusions about the test.
+
+Details use elapsed milliseconds from a monotonic clock. `silence_ms` measures
+the gap since the previous contact (session start if `prior_contact=no`).
+`trouble_ms` counts from the first warning, or the last contact if there was
+no warning. `link_failures` counts failed request writes and missing ACKs
+once per attempt since contact. `reply_timeouts` counts application timeouts
+since the last successful application reply. Restoration events include the
+counts before clearing them. `restorations` counts observed returns of traffic,
+including first contact after startup trouble. It does not count retries.
+The time of actual equipment power loss cannot be inferred from silence.
+
+## Local reset after prolonged silence
+
+Under CTA-2045-B section 9.1.3 the serial worker resets local negotiation
+state once after **more than 15 minutes** without valid incoming traffic.
+At exactly 15 minutes no reset occurs. Valid contact starts a new interval.
+The same rule applies before first contact, measured from session startup.
+
+The worker checks the open serial port for 19,200 baud and restores it if
+needed. It leaves interface power at the default. The `protocol_reset` event
+reports `defaults_restored` or `baud_restore_failed`. In both cases the worker
+clears the peer payload limit, message support and cached capabilities.
+Intermediate requests require fresh payload negotiation. A pending commodity
+row ends with an empty operational state. Use `H` to refresh the diagnostic
+commodity list after recovery.
+
+This local reset sends no Reboot, Factory Reset or load command. It preserves
+the open port, Sleep handling, outage history, log files and schedule. The
+existing Wake behavior and scheduler still apply. The reset itself never
+replays previous commands. A disconnected port requires separate recovery.
+
+## Automatic rediscovery
+
+The service loop retries temporary startup failures in maximum payload
+negotiation or Device Information after one minute. A return of valid traffic
+after two or more link failures, a failure with a gap of at least 30 seconds,
+or over 15 minutes of silence also triggers rediscovery. The first such
+return can start an attempt immediately. Further attempts wait at least
+one minute after completion. A single brief missed ACK only logs a warning.
+
+While awake, the loop queues one request at a time after scheduled work
+and normal polling. It checks Data Link support, negotiates maximum
+payload, checks Intermediate DR support and requests Device Information.
+An explicit unsupported response stops the corresponding retry cycle.
+The two-byte fallback and unnegotiated Intermediate DR restriction remain
+in force if payload negotiation fails. The shared serial queue can delay
+other traffic while an individual request is outstanding.
+
+Once Intermediate service is available, the controller refreshes UTC,
+setpoint and applicable offset observations, and the Outside Communication
+heartbeat in automatic mode. The next normal polling cycle tries present
+temperature again. A qualifying return of traffic invalidates the manual
+commodity discovery list. Use `H` again to refresh it.
+
+Filter `cta_events.csv` on source `rediscovery` to see attempts and results.
+No heater reboot, port reopening, schedule rewriting or replay of earlier
+commands is performed by rediscovery. The normal scheduler still dispatches
+due rows. Check the event log for missed or unsuccessful test commands.
+
+## Running the controller
+
 From the `dcs` directory, use `make run` for interactive operation without a
 schedule, or `make test` to create and process the standalone test schedule.
 
@@ -131,9 +215,8 @@ Startup probes Data Link support before Query Max Payload Length and probes
 Intermediate DR support before the first Intermediate request. The probe
 rows in `cta_events.csv` identify the target message type in `argument`
 and distinguish `supported`, `unsupported_message_type`, and
-`no_ack_received`. Other Link NAKs retain their numeric reason. These
-probes collect station evidence. They do not gate the current startup or
-change the unknown-payload-limit fallback.
+`no_ack_received`. Other Link NAKs retain their numeric reason. An explicit unsupported message type prevents requests of that type.
+A missing probe acknowledgment alone does not block startup negotiation.
 
 Intermediate response handlers validate the fields they decode. A malformed
 reply that passed link checks can receive a Link ACK and still complete the

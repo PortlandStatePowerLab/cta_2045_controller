@@ -148,6 +148,30 @@ CEA2045Device::~CEA2045Device()
 
 //======================================================================================
 
+static void observeLinkFrame(IProcessMessage* processor, cea2045MessageHeader* header)
+{
+	if (header->isLinkLayerNak())
+	{
+		if (ConvertEnums::convertLinkLayerNak(header->msgType2) != LinkLayerNakCode::RESERVED)
+			processor->observeCommunication(CommunicationSignal::LinkNak);
+	}
+	else if (header->msgType2 == LINK_LAYER_ACK_MSG_TYP2)
+		processor->observeCommunication(CommunicationSignal::LinkAck);
+}
+
+void CEA2045Device::resetNegotiation()
+{
+	m_dataLinkSupport = m_intermediateSupport = m_efficiencySupport = m_tierSupport = Support::Unknown;
+	m_peerMaxPayloadBytes = 0;
+}
+
+// Serial worker only. Keep the open transport and the host scheduler alive.
+void CEA2045Device::checkSilence()
+{
+	if (m_processMessage && m_processMessage->takeSilenceReset())
+		resetNegotiation();
+}
+
 void CEA2045Device::processRequest(cea2045MessageHeader *messageHeader)
 {
 	if (messageHeader->getLength() == 0)
@@ -219,6 +243,14 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
 	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
 	const auto requestCode = response->getMessageCode();
+	const bool informationReply = intermediateOpcode ==
+		((DEVICE_INFO_RESPONSE_OP_CODE1 << 8) | DEVICE_INFO_RESPONSE_OP_CODE2);
+	if (messageHeader->isIntermediateMessage() &&
+		informationReply != (requestCode == MessageCode::DEVICE_INFORMATION_REQUEST))
+	{
+		processRequest(messageHeader);
+		return false;
+	}
 	const bool subscriptionReply = intermediateOpcode ==
 		static_cast<unsigned>(IntermediateTypeCode::COMMODITY_SUBSCRIPTION_RESPONSE);
 	const bool discovering = requestCode == MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST;
@@ -466,10 +498,12 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	if (buffer.getNumBytes() < sizeof(cea2045Link))
 		return FrameResult::Incomplete;
 
+	checkSilence();
 	if (header->isLinkLayerAckNak())
 	{
 		SerialFrameLog::received(buffer.getBuffer(), sizeof(cea2045Link));
 		m_processMessage->processLinkLayerAckNak(m_linkLayer, header, MessageCode::NONE);
+		observeLinkFrame(m_processMessage, header);
 		buffer.consume(sizeof(cea2045Link));
 		return FrameResult::Processed;
 	}
@@ -530,6 +564,13 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	else
 		processRequest(header);
 
+	// Count intact link traffic separately from a successful matched application reply.
+	if (validChecksum)
+	{
+		const bool application = header->isBasicMessage() || header->isIntermediateMessage();
+		m_processMessage->observeCommunication(application && completed && pending && pending->successfulReply()
+			? CommunicationSignal::ApplicationSuccess : CommunicationSignal::Frame);
+	}
 	buffer.consume(frameSize);
 	return completed ? FrameResult::CompletedRequest : FrameResult::Processed;
 }
@@ -565,6 +606,8 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 			buffer.getNumBytes());
 		buffer.reset();
 	}
+	if (message->getMessageCode() != MessageCode::MAX_PAYLOAD_REQUEST)
+		m_processMessage->observeCommunication(CommunicationSignal::ResponseTimeout);
 	const int status = message->ambiguousStatus();
 	if (status >= 0)
 		message->setResponseCode(ResponseCode::INVALID_RESPONSE, true, static_cast<unsigned char>(status));
@@ -576,7 +619,7 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 //======================================================================================
 
 bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageCode frameCode,
-	std::chrono::steady_clock::time_point *ackReceived)
+	std::chrono::steady_clock::time_point *ackReceived, bool sendFailed)
 {
 	const unsigned int timeout = 200;
 	MSTimer timer(timeout);
@@ -586,10 +629,12 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 			const_cast<unsigned char *>(buffer.getBuffer()));
 		if (buffer.getNumBytes() >= sizeof(cea2045Link) && header->isLinkLayerAckNak())
 		{
+			checkSilence();
 			if (ackReceived != nullptr)
 				*ackReceived = std::chrono::steady_clock::now();
 			SerialFrameLog::received(buffer.getBuffer(), sizeof(cea2045Link));
 			m_processMessage->processLinkLayerAckNak(m_linkLayer, header, frameCode);
+			observeLinkFrame(m_processMessage, header);
 			const bool rejected = header->isLinkLayerNak();
 			const auto reason = ConvertEnums::convertLinkLayerNak(header->msgType2);
 			// Only a definitive probe response changes the session's discovery result.
@@ -625,6 +670,8 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 		if (result == FrameResult::Incomplete && m_linkLayer->recv(buffer, timeout - elapsed) == 0)
 			break;
 	}
+	if (!sendFailed)
+		m_processMessage->observeCommunication(CommunicationSignal::NoAck);
 	message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);
 	return false;
 }
@@ -643,6 +690,7 @@ void CEA2045Device::processNextRequest()
 
 void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 {
+	checkSilence();
 	auto request = m_requestHandler.getNextRequest();
 	if (request == nullptr)
 		return;
@@ -656,7 +704,10 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 
 	// A new negotiation invalidates any previous limit, even if the query times out.
 	if (request->getMessageCode() == MessageCode::MAX_PAYLOAD_REQUEST)
+	{
 		m_peerMaxPayloadBytes = 0;
+		m_efficiencySupport = m_tierSupport = Support::Unknown;
+	}
 
 	if (request->getNumBytes() >= static_cast<int>(sizeof(cea2045MessageHeader)))
 	{
@@ -709,6 +760,7 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 			}
 			if (m_linkLayer->sendRequest(frame.getBuffer(), frame.getNumBytes()) != frame.getNumBytes())
 			{
+				m_processMessage->observeCommunication(CommunicationSignal::SendError);
 				request->setResponseCode(ResponseCode::SEND_ERROR);
 				return;
 			}
@@ -719,8 +771,10 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 		return;
 	}
 
-	m_linkLayer->sendRequest(request->getBuffer(), request->getNumBytes());
-	if (!waitForAck(request.get(), buffer, request->getMessageCode()))
+	const bool sendFailed = m_linkLayer->sendRequest(request->getBuffer(), request->getNumBytes()) != request->getNumBytes();
+	if (sendFailed)
+		m_processMessage->observeCommunication(CommunicationSignal::SendError);
+	if (!waitForAck(request.get(), buffer, request->getMessageCode(), nullptr, sendFailed))
 		return;
 
 	if (dynamic_cast<const QueryMessageTypeSupported *>(request.get()) != nullptr)
@@ -736,6 +790,7 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 
 void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 {
+	checkSilence();
 	constexpr unsigned int receivePollMs = 100;
 	if (m_discardUntilIdle)
 	{
@@ -793,8 +848,7 @@ bool CEA2045Device::start()
 
 	m_shutdown = false;
 
-	m_dataLinkSupport = m_intermediateSupport = m_efficiencySupport = m_tierSupport = Support::Unknown;
-	m_peerMaxPayloadBytes = 0;
+	resetNegotiation();
 	m_discardUntilIdle = false;
 	m_recvThread = new thread(&CEA2045Device::recv, this);
 

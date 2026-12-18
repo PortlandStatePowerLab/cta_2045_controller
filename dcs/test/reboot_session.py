@@ -1,4 +1,4 @@
-"""Run both reboot directions against a private Linux pseudo-terminal."""
+"""Test reboot and late heater startup on a private Linux pseudo-terminal."""
 import os
 from pathlib import Path
 import select
@@ -8,7 +8,11 @@ import time
 
 
 def basic(first, second):
-    data = bytes([8, 1, 0, 2, first, second])
+    return packet(1, bytes([first, second]))
+
+
+def packet(kind, payload):
+    data = bytes([8, kind, 0, len(payload)]) + payload
     a, b = 170, 0
     for value in data:
         a = (a + value) % 255
@@ -66,6 +70,57 @@ def exercise(proc, port):
     assert proc.returncode == 0 and inbound_ack and outbound and prompts == 3, console[-500:]
 
 
+def exercise_rediscovery(proc, port):
+    """Keep the SGD offline until the first operational-state poll."""
+    serial = bytearray()
+    online = False
+    seen = []
+    deadline = time.monotonic() + 45
+    while proc.poll() is None:
+        assert time.monotonic() < deadline, seen
+        ready, _, _ = select.select([port, proc.stdout], [], [], 0.2)
+        if proc.stdout in ready:
+            os.read(proc.stdout.fileno(), 4096)
+        if port not in ready:
+            continue
+        serial.extend(os.read(port, 4096))
+        while len(serial) >= 2:
+            if serial[0] in (6, 21):
+                del serial[:2]
+                continue
+            if len(serial) < 4:
+                break
+            size = 6 + int.from_bytes(serial[2:4], "big")
+            if len(serial) < size:
+                break
+            kind, payload = serial[1], bytes(serial[4:size-2])
+            del serial[:size]
+            if kind == 1 and payload[0] == 18:
+                online = True
+            if not online:
+                continue
+            seen.append((kind, payload[:2]))
+            reply = b""
+            if kind == 1:
+                assert payload[0] == 18, seen
+                reply = basic(19, 1)
+            elif kind == 3 and payload:
+                assert payload == bytes([24, 0])
+                reply = packet(3, bytes([25, 5]))
+            elif kind == 2 and payload:
+                if payload == bytes([1, 1]):
+                    reply = packet(2, bytes([1, 129]) + bytes(14))
+                else:
+                    reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
+            os.write(port, bytes([6, 0]) + reply)
+            if (2, bytes([3, 3])) in seen and (2, bytes([2, 0])) in seen:
+                proc.stdin.write(b"q\n")
+                proc.stdin.flush()
+    assert proc.returncode == 0
+    for expected in [(3, b""), (3, bytes([24, 0])), (2, b""), (2, bytes([1, 1]))]:
+        assert seen.count(expected) == 1, seen
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     master, slave = os.openpty()
@@ -91,6 +146,22 @@ def main():
                 if proc.poll() is None:
                     proc.kill()
         assert (work / "events.csv").read_text().count(",session_reset,") == 2
+        schedule = work / "schedule.csv"
+        original = "time,command,argument,event_id,value,units,efficiency\n4102444800,s,1,future,,,\n"
+        schedule.write_text(original)
+        env["CTA_EVENT_LOG_PATH"] = str(work / "late.csv")
+        with subprocess.Popen([work / "controller", "--schedule", "--outside-comm=manual",
+                               "--simple-time-sync=manual"], cwd=work, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            try:
+                exercise_rediscovery(proc, master)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        events = (work / "late.csv").read_text()
+        assert ",rediscovery_completed,internal,rediscovery,success," in events
+        assert ",session_reset," not in events and schedule.read_text() == original
+        print("PASS: automatic rediscovery and schedule preservation")
     os.close(master)
     os.close(slave)
     print("PASS: reboot session recovery")

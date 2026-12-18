@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cta2045/communicationport/CEA2045SerialPort.h>
 #include <algorithm>
 #include <cta2045/linklayer/SerialFrameLog.h>
 #include <cstdlib>
@@ -17,6 +18,7 @@
 #include <easylogging++.h>
 
 #include "controller/UCMImpl.h"
+#include "controller/Rediscovery.h"
 #include "controller/TemperatureReadbacks.h"
 #include "controller/TierInput.h"
 #include "controller/ActivationInput.h"
@@ -303,6 +305,224 @@ public:
     int infoReplies = 0;
     int records = 0;
 };
+
+static void checkCommunicationHealth()
+{
+    using Signal = CommunicationHealth::Signal;
+    using namespace std::chrono;
+    setenv("CTA_EVENT_LOG_PATH", "health_clock.csv", 1);
+    const auto readLog = [](const char* path) {
+        std::ifstream file(path);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const CommunicationHealth::Time start{};
+    CommunicationHealth monitor(start);
+    monitor.observe(Signal::ApplicationSuccess, start);
+    monitor.observe(Signal::NoAck, start + seconds(1));
+    monitor.observe(Signal::NoAck, start + seconds(2));
+    monitor.observe(Signal::Tick, start + minutes(15));
+    assert(readLog("health_clock.csv").find("communication_lost") == std::string::npos);
+    monitor.observe(Signal::Tick, start + minutes(15) + milliseconds(1));
+    monitor.observe(Signal::Tick, start + minutes(16));
+    monitor.observe(Signal::LinkNak, start + minutes(17));
+    monitor.observe(Signal::LinkAck, start + minutes(18));
+    assert(monitor.recoveryGeneration() == 1);
+    auto events = readLog("health_clock.csv");
+    for (const char* event : {"communication_established", "communication_degraded",
+                              "communication_lost", "communication_restored"})
+        assert(events.find(event) != std::string::npos && events.find(event) == events.rfind(event));
+    assert(events.find("silence_ms=900001") != std::string::npos);
+    assert(events.find("link_failures=2") != std::string::npos);
+    assert(events.find("trouble_ms=1019000") != std::string::npos);
+    assert(events.find("last_application_ms_ago=1020000") != std::string::npos);
+
+    setenv("CTA_EVENT_LOG_PATH", "health_wire.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl transport(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&transport, &processor);
+    const auto query = [&](const Bytes& bytes) {
+        port.replyOnSend = bytes;
+        auto result = device.basicQueryOperationalState();
+        device.processNextRequest();
+        return result.get().responesCode;
+    };
+    assert(query({}) == ResponseCode::NO_ACK_RECEIVED);
+    auto frame = makeFrame(8, 1, {OPER_STATE_RESP, 1});
+    auto corrupt = frame;
+    corrupt.back() ^= 1;
+    port.incoming = corrupt;
+    ReceiveBuffer buffer(512);
+    device.recvOne(buffer);
+    assert(readLog("health_wire.csv").find("communication_restored") == std::string::npos);
+    assert(query({0x15, 7}) == ResponseCode::NAK);
+    assert(query({6, 0}) == ResponseCode::TIMEOUT);
+    assert(query({6, 0}) == ResponseCode::TIMEOUT);
+    assert(readLog("health_wire.csv").find("response_restored") == std::string::npos);
+    frame.insert(frame.begin(), {6, 0});
+    assert(query(frame) == ResponseCode::OK);
+    events = readLog("health_wire.csv");
+    assert(events.find("communication_restored,internal,communication_health,link_nak") != std::string::npos);
+    assert(events.find("response_missing") != std::string::npos);
+    assert(events.find("response_restored,internal,communication_health,application_success") != std::string::npos);
+    assert(events.find("reply_timeouts=2") != std::string::npos);
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
+static void checkSilenceReset()
+{
+    using namespace std::chrono;
+    setenv("CTA_EVENT_LOG_PATH", "silence_events.csv", 1);
+    setenv("CTA_COMMODITY_LOG_PATH", "silence_samples.csv", 1);
+    setenv("CTA_DEVICE_INFO_LOG_PATH", "silence_info.csv", 1);
+    struct TimedUcm : UCMImpl {
+        TimedUcm() : UCMImpl([this] { return ++checks == 1; }) {}
+        CommunicationHealth::Time now = CommunicationHealth::Clock::now();
+        CommunicationHealth::Time communicationTime() const override { return now; }
+        unsigned checks = 0;
+    } ucm;
+    RecordingPort port({}, false);
+    LinkLayerCommImpl transport(&port);
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&transport, &processor);
+    negotiatePayload(device, port);
+    const auto exchange = [&](std::future<ResponseCodes> request, const Bytes& payload) {
+        auto reply = makeFrame(8, 2, payload);
+        port.replyOnSend = {6, 0};
+        port.replyOnSend.insert(port.replyOnSend.end(), reply.begin(), reply.end());
+        device.processNextRequest();
+        assert(request.get().responesCode == ResponseCode::OK);
+    };
+    Bytes info{1, 129, 0};
+    info.resize(16, 0);
+    info[14] = 8;
+    exchange(device.intermediateGetDeviceInformation(), info);
+    assert(ucm.offsetSupport() == 1);
+    Bytes reading{6, 128, 0, 7};
+    reading.resize(16, 0);
+    exchange(device.intermediateGetCommodity(), reading);
+    port.sent.clear();
+    ucm.grid.signal(true);
+    ReceiveBuffer buffer(512);
+    ucm.now += minutes(15);
+    device.recvOne(buffer);
+    assert(ucm.checks == 0 && ucm.offsetSupport() == 1);
+    ucm.now += milliseconds(1);
+    device.recvOne(buffer);
+    assert(ucm.checks == 1 && ucm.resetGeneration() == 1 && ucm.offsetSupport() == -1);
+    assert(ucm.grid.paused() && !ucm.restart && !ucm.stopService);
+    ucm.now += minutes(30);
+    auto blocked = device.intermediateGetCommodity();
+    device.processNextRequest();
+    assert(blocked.get().responesCode == ResponseCode::PAYLOAD_NOT_NEGOTIATED);
+    assert(port.sent.empty() && ucm.checks == 1);
+    std::ifstream samples("silence_samples.csv");
+    const std::string csv(std::istreambuf_iterator<char>(samples), {});
+    assert(csv.size() >= 2 && csv.substr(csv.size() - 2) == ",\n");
+    negotiatePayload(device, port);
+    assert(ucm.recoveryGeneration() == 1);
+    exchange(device.intermediateGetCommodity(), reading);
+    ucm.now += minutes(16);
+    device.recvOne(buffer);
+    assert(ucm.checks == 2 && ucm.resetGeneration() == 2);
+    std::ifstream events("silence_events.csv");
+    const std::string log(std::istreambuf_iterator<char>(events), {});
+    assert(log.find("defaults_restored") != std::string::npos);
+    assert(log.find("baud_restore_failed") != std::string::npos);
+    unsetenv("CTA_COMMODITY_LOG_PATH");
+    unsetenv("CTA_DEVICE_INFO_LOG_PATH");
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
+static void checkDefaultBaud()
+{
+    const int master = posix_openpt(O_RDWR | O_NOCTTY);
+    assert(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+    const char* slave = ptsname(master);
+    assert(slave);
+    CEA2045SerialPort port(slave);
+    assert(port.open());
+    const int peer = open(slave, O_RDWR | O_NOCTTY);
+    termios settings{};
+    assert(peer >= 0 && tcgetattr(peer, &settings) == 0);
+    assert(cfsetospeed(&settings, B9600) == 0 && cfsetispeed(&settings, B9600) == 0);
+    assert(tcsetattr(peer, TCSANOW, &settings) == 0);
+    assert(tcgetattr(peer, &settings) == 0 && cfgetospeed(&settings) == B9600);
+    assert(port.restoreDefaultBaud() && port.restoreDefaultBaud());
+    assert(tcgetattr(peer, &settings) == 0 && cfgetospeed(&settings) == B19200 &&
+        cfgetispeed(&settings) == B19200);
+    port.close();
+    close(peer);
+    close(master);
+}
+
+static void checkRediscovery()
+{
+    using namespace std::chrono;
+    setenv("CTA_EVENT_LOG_PATH", "rediscovery_events.csv", 1);
+    setenv("CTA_DEVICE_INFO_LOG_PATH", "rediscovery_info.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl transport(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&transport, &processor);
+    const steady_clock::time_point start{};
+    Rediscovery recovery(0, true, start);
+    const auto pump = [&](const Bytes& request, const Bytes& incoming) {
+        port.sent.clear();
+        port.replyOnSend = incoming;
+        device.processNextRequest();
+        assert(!port.sent.empty() && port.sent.front() == request);
+    };
+    const auto probe = makeFrame(8, 3, {});
+    assert(!recovery.poll(device, 0, start + seconds(59)));
+    device.processNextRequest();
+    assert(port.sent.empty());
+    assert(!recovery.poll(device, 0, start + seconds(60)));
+    assert(!recovery.poll(device, 0, start + seconds(61))); // Still pending.
+    pump(probe, {});
+    assert(!recovery.poll(device, 0, start + seconds(62)));
+    assert(!recovery.poll(device, 0, start + seconds(121)));
+    port.sent.clear();
+    device.processNextRequest();
+    assert(port.sent.empty());
+    const Bytes ack{6, 0};
+    assert(!recovery.poll(device, 0, start + seconds(122)));
+    pump(probe, ack);
+    assert(!recovery.poll(device, 0, start + seconds(123)));
+    Bytes payload = ack;
+    auto limit = makeFrame(8, 3, {MAXPAYLOAD_RESP, 5});
+    payload.insert(payload.end(), limit.begin(), limit.end());
+    pump(makeFrame(8, 3, {24, 0}), payload);
+    assert(!recovery.poll(device, 0, start + seconds(124)));
+    pump(makeFrame(8, 2, {}), ack);
+    assert(!recovery.poll(device, 0, start + seconds(125)));
+    Bytes information = ack;
+    auto late = makeFrame(8, 2, {6, 128, 1});
+    information.insert(information.end(), late.begin(), late.end());
+    Bytes values{1, 129, 0};
+    values.resize(16, 0);
+    values[14] = 8;
+    auto info = makeFrame(8, 2, values);
+    information.insert(information.end(), info.begin(), info.end());
+    pump(makeFrame(8, 2, {1, 1}), information);
+    assert(recovery.poll(device, 0, start + seconds(126)));
+    assert(ucm.offsetSupport() == 1);
+    assert(!recovery.poll(device, 0, start + minutes(10)));
+    port.sent.clear();
+    device.processNextRequest();
+    assert(port.sent.empty());
+    assert(!recovery.poll(device, 1, start + minutes(11)));
+    pump(probe, {0x15, 6});
+    assert(!recovery.poll(device, 1, start + minutes(11) + seconds(1)));
+    assert(!recovery.poll(device, 1, start + minutes(20)));
+    port.sent.clear();
+    device.processNextRequest();
+    assert(port.sent.empty());
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+    unsetenv("CTA_DEVICE_INFO_LOG_PATH");
+}
 
 static void checkCommodityDiscovery()
 {
@@ -1827,6 +2047,10 @@ int main()
     checkGridRefresh();
     checkPayloadLimits();
     checkIntermediatePayloads();
+    checkCommunicationHealth();
+    checkSilenceReset();
+    checkDefaultBaud();
+    checkRediscovery();
     checkCommodityDiscovery();
     checkCommodityReads();
     checkFrameLog();

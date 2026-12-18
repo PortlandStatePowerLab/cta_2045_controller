@@ -31,6 +31,13 @@ class TemperatureReadbacks {
     bool setpoints = true, offsets = true;
     std::string query(cea2045::ICEA2045DeviceUCM&, const TemperatureCheck&, bool setpoint);
 public:
+    void rediscovered(int offsetSupport)
+    {
+        setpoints = true;
+        offsets = offsetSupport != 0;
+        std::lock_guard<std::mutex> guard(mutex);
+        pending.emplace_back(Clock::now(), "rediscovery", "");
+    }
     void baseline(cea2045::ICEA2045DeviceUCM&, UCMImpl&);
     static unsigned durationSeconds(char command, unsigned argument);
     void command(const cea2045::ResponseCodes&, char command, unsigned argument,

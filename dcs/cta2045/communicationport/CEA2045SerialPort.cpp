@@ -146,6 +146,21 @@ bool CEA2045SerialPort::open()
 
 /*********************************************************************************/
 
+bool CEA2045SerialPort::restoreDefaultBaud()
+{
+	unique_lock<mutex> lock(m_mutex);
+	termios current{};
+	if (tcgetattr(m_cea2045_fd, &current) != 0)
+		return false;
+	if (cfgetispeed(&current) == B19200 && cfgetospeed(&current) == B19200)
+		return true;
+	// Do not flush input: the returning peer may already be transmitting.
+	return cfsetispeed(&current, B19200) == 0 && cfsetospeed(&current, B19200) == 0
+		&& tcsetattr(m_cea2045_fd, TCSANOW, &current) == 0
+		&& tcgetattr(m_cea2045_fd, &current) == 0
+		&& cfgetispeed(&current) == B19200 && cfgetospeed(&current) == B19200;
+}
+
 void CEA2045SerialPort::close()
 {
 	unique_lock<mutex> lock(m_mutex);

@@ -132,6 +132,11 @@ public:
 		m_ucm->processReboot(type, false, true);
 	}
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
+	bool takeSilenceReset() override { return m_ucm->takeSilenceReset(); }
+	void observeCommunication(CommunicationSignal signal) override
+	{
+		m_ucm->observeCommunication(signal);
+	}
 	void processMatchedCommodity(cea2045MessageHeader* frame, int requested) override
 	{
 		auto* reply = reinterpret_cast<cea2045CommodityResponse*>(frame);

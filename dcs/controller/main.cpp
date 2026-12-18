@@ -16,6 +16,7 @@
 #include "ActivationInput.h"
 #include "PreferenceInput.h"
 #include "TemperatureReadbacks.h"
+#include "Rediscovery.h"
 
 #include <easylogging++.h>
 
@@ -49,7 +50,7 @@ INITIALIZE_EASYLOGGINGPP
 #include <cta2045/linklayer/SerialFrameLog.h>
 
 bool perform_command(GridRefresh& grid, TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
-void commodity_service_loop(GridRefresh& grid, TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
+void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	std::chrono::steady_clock::time_point nextUtcSync);
@@ -859,7 +860,8 @@ int main(int argc, char* argv[])
 static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 	bool automaticOutsideComm, bool hourlySimpleSync)
 {
-	UCMImpl ucm;
+	UCMImpl ucm([&sp] { return sp.restoreDefaultBaud(); });
+	unsigned commodityGeneration = 0, commodityReset = 0;
 	vector<CommodityUpdate> availableCommodities; // Last successful discovery in this session.
 	bool shutdown = false;
 	auto& stopService = ucm.stopService;
@@ -900,6 +902,7 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 		}
 	});
 
+	bool startupRetry = false;
 	const bool allowDataLink = probeMessageType(*device, true);
 	if (!allowDataLink)
 	{
@@ -923,6 +926,7 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 		if (attempt < maxAttempts && (status == ResponseCode::TIMEOUT ||
 				status == ResponseCode::NO_ACK_RECEIVED))
 			continue;
+		startupRetry = Rediscovery::temporary(status);
 		LOG(WARNING) << "Maximum payload negotiation failed (" << responseCodeName(status)
 			<< ") after " << attempt << " attempt(s). Using 2 bytes. Intermediate DR disabled.";
 		logCtaEvent("payload_fallback", "internal", "query_max_payload",
@@ -964,9 +968,11 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 			  << (scheduleEnabled ? "enabled" : "disabled");
 	LOG(INFO) << "outside communication mode is "
 		<< (automaticOutsideComm ? "auto (4-minute refresh)" : "manual");
+	Rediscovery rediscovery(ucm.recoveryGeneration(), startupRetry ||
+		Rediscovery::temporary(deviceInfoResult.responesCode));
 	SimpleTimeSyncSchedule simpleSync(hourlySimpleSync);
 	std::thread commodity([&] {
-		commodity_service_loop(grid, temperatures, simpleSync, device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
+		commodity_service_loop(ucm, rediscovery, temperatures, simpleSync, device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
 	});
 	bool reportedDisconnected = false;
     waitForDelay(ucm.restart, 5);
@@ -1022,6 +1028,12 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 			continue;
 		char c = commandInput[0];
 
+		if (commodityGeneration != ucm.recoveryGeneration() || commodityReset != ucm.resetGeneration())
+		{
+			availableCommodities.clear();
+			commodityGeneration = ucm.recoveryGeneration();
+			commodityReset = ucm.resetGeneration();
+		}
 		switch (c)
 		{
 			case 'B':
@@ -1593,10 +1605,11 @@ bool perform_command(GridRefresh& grid, TemperatureReadbacks& temperatures, char
 }
 
 
-void commodity_service_loop(GridRefresh& grid, TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
+void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	chrono::steady_clock::time_point nextUtcSync){
+    auto& grid = ucm.grid;
     fstream file;
     time_t now;
     string header,line,lines;
@@ -1910,6 +1923,13 @@ void commodity_service_loop(GridRefresh& grid, TemperatureReadbacks& temperature
 	        nextOperationalStateRead = (
 	            chrono::steady_clock::now() + operationalStateInterval);
 	}
+        if (!stop && !grid.paused() && rediscovery.poll(*dev, ucm.recoveryGeneration()))
+        {
+            presentTemperatureNotImplemented = false;
+            temperatures.rediscovered(ucm.offsetSupport());
+            nextUtcSync = chrono::steady_clock::now();
+            if (automaticOutsideComm) nextOutsideComm = chrono::steady_clock::now();
+        }
         this_thread::sleep_for(schedulerInterval);
     }
 }

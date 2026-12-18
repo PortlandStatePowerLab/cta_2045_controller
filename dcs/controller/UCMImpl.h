@@ -13,7 +13,9 @@
 #include <cta2045/device/message/Message.h>
 
 #include <atomic>
+#include <functional>
 #include "GridRefresh.h"
+#include "CommunicationHealth.h"
 #include <condition_variable>
 
 #include <mutex>
@@ -28,6 +30,9 @@ using namespace std;
 class UCMImpl : public cea2045::IUCM
 {
 private:
+	CommunicationHealth m_health;
+	std::function<bool()> restoreBaud;
+	std::atomic<unsigned> silenceResets{0};
 	mutex m_commodityLogMutex;
     mutex m_startupInfoMutex;
     string m_publicDeviceInfo;
@@ -41,7 +46,10 @@ private:
 
 
 public:
-	UCMImpl();
+	explicit UCMImpl(std::function<bool()> restoreDefaultBaud = {});
+	bool takeSilenceReset() override;
+	unsigned resetGeneration() const { return silenceResets.load(); }
+	virtual CommunicationHealth::Time communicationTime() const { return CommunicationHealth::Clock::now(); }
     int offsetSupport()
     {
         lock_guard<mutex> guard(m_startupInfoMutex);
@@ -50,6 +58,11 @@ public:
     void finishStartupSetpoints(const string& status);
 	virtual ~UCMImpl();
 
+	unsigned recoveryGeneration() const { return m_health.recoveryGeneration(); }
+	void observeCommunication(cea2045::CommunicationSignal signal) override
+	{
+		m_health.observe(signal, communicationTime());
+	}
 	virtual bool isMessageTypeSupported(cea2045::MessageTypeCode messageType);
 	virtual cea2045::MaxPayloadLengthCode getMaxPayload();
 

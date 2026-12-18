@@ -428,12 +428,41 @@ const char* operationalStateName(unsigned char code)
 }
 }
 
-UCMImpl::UCMImpl()
+UCMImpl::UCMImpl(std::function<bool()> restoreDefaultBaud) : restoreBaud(restoreDefaultBaud)
 {
 	ensureLogDirectoryExists();
 }
 
 //======================================================================================
+
+bool UCMImpl::takeSilenceReset()
+{
+	if (!m_health.takeSilenceReset(communicationTime()))
+		return false;
+	const bool baudOk = !restoreBaud || restoreBaud();
+	{
+		lock_guard<mutex> guard(m_startupInfoMutex);
+		m_offsetSupport = -1;
+	}
+	{
+		// Never pair a pre-outage sample with a post-outage operating state.
+		lock_guard<mutex> guard(m_commodityLogMutex);
+		if (m_commodityRowPending)
+		{
+			ofstream out(commodityLogPath(), ios_base::app);
+			out << ",\n";
+			out.flush();
+			if (!out) LOG(ERROR) << "Failed to finish pre-outage commodity row";
+			m_commodityRowPending = false;
+		}
+	}
+	++silenceResets;
+	logCtaEvent("protocol_reset", "internal", "communication_health",
+		baudOk ? "defaults_restored" : "baud_restore_failed", "",
+		"silence_over_15_minutes payload=unnegotiated capabilities=unknown",
+		"", "controller");
+	return true;
+}
 
 UCMImpl::~UCMImpl()
 {

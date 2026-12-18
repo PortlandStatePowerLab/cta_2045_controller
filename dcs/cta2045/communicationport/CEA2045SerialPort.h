@@ -136,6 +136,7 @@ public:
 	virtual ~CEA2045SerialPort();
 
 	bool open();
+	bool restoreDefaultBaud();
 	void close();
 
 	int send(const unsigned char *buffer, int length);

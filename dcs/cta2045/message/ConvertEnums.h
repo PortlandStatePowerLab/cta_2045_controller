@@ -272,6 +272,12 @@ enum class MessageCode
 	GET_COMMODITY_SUBSCRIPTION_REQUEST
 };
 
+// Observations from the serial worker. Sending a request is never proof of contact.
+enum class CommunicationSignal
+{
+	Tick, LinkAck, LinkNak, Frame, ApplicationSuccess, NoAck, ResponseTimeout, SendError
+};
+
 enum class LinkLayerNakCode
 {
 	NO_REASON,

@@ -135,7 +135,7 @@ void Message::setResponseCode(
 	if (temperature)
 		responesCodes.temperaturePayload.assign(temperature, temperature + length);
 
-	m_promise.set_value(responesCodes);
+	complete(responesCodes);
 }
 
 //======================================================================================
@@ -147,7 +147,7 @@ void Message::setPreferenceResponse(const UserPreference& reply)
 		? ResponseCode::OK : ResponseCode::INVALID_RESPONSE;
 	result.nak = LinkLayerNakCode::NONE;
 	result.preference = reply;
-	m_promise.set_value(result);
+	complete(result);
 }
 
 void Message::setActivationResponse(const ActivationReply& reply)
@@ -156,7 +156,7 @@ void Message::setActivationResponse(const ActivationReply& reply)
 	result.responesCode = reply.valid() ? ResponseCode::OK : ResponseCode::INVALID_RESPONSE;
 	result.nak = LinkLayerNakCode::NONE;
 	result.activation = reply;
-	m_promise.set_value(result);
+	complete(result);
 }
 
 void Message::setCommodityUpdates(const unsigned char* payload, unsigned length)
@@ -168,7 +168,7 @@ void Message::setCommodityUpdates(const unsigned char* payload, unsigned length)
 	for (unsigned i = 3; i + 2 < length; i += 3)
 		result.commodityUpdates.push_back({payload[i],
 			static_cast<unsigned short>((payload[i + 1] << 8) | payload[i + 2])});
-	m_promise.set_value(result);
+	complete(result);
 }
 
 void Message::setTierResponse(const TierValues& tier)
@@ -178,7 +178,7 @@ void Message::setTierResponse(const TierValues& tier)
 	result.nak = LinkLayerNakCode::NONE;
 	result.hasIntermediateResponseCode = true;
 	result.tier = tier;
-	m_promise.set_value(result);
+	complete(result);
 }
 
 void Message::setEfficiencyLevel(unsigned char level)
@@ -188,7 +188,7 @@ void Message::setEfficiencyLevel(unsigned char level)
 	result.nak = LinkLayerNakCode::NONE;
 	result.hasIntermediateResponseCode = true;
 	result.efficiencyLevel = level;
-	m_promise.set_value(result);
+	complete(result);
 }
 
 void Message::setResponseCodeNak(LinkLayerNakCode nak)
@@ -201,7 +201,7 @@ void Message::setResponseCodeNak(LinkLayerNakCode nak)
 	responesCodes.intermediateResponseCode = 0;
 	responesCodes.applicationNakReason = 0;
 
-	m_promise.set_value(responesCodes);
+	complete(responesCodes);
 }
 
 //======================================================================================
