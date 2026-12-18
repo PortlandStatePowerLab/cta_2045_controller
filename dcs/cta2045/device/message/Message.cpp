@@ -191,12 +191,13 @@ void Message::setEfficiencyLevel(unsigned char level)
 	complete(result);
 }
 
-void Message::setResponseCodeNak(LinkLayerNakCode nak)
+void Message::setResponseCodeNak(LinkLayerNakCode nak, unsigned char raw)
 {
 	ResponseCodes responesCodes;
 
 	responesCodes.responesCode = ResponseCode::NAK;
 	responesCodes.nak = nak;
+	responesCodes.linkNakByte = raw;
 	responesCodes.hasIntermediateResponseCode = false;
 	responesCodes.intermediateResponseCode = 0;
 	responesCodes.applicationNakReason = 0;

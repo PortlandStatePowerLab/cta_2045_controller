@@ -147,6 +147,7 @@ struct ResponseCodes
 {
 	ResponseCode responesCode;
 	LinkLayerNakCode nak;
+	unsigned char linkNakByte = 0; // Preserve reserved wire values for scheduled diagnostics.
 	bool hasIntermediateResponseCode;
 	unsigned char intermediateResponseCode;
 	unsigned char applicationNakReason;
@@ -198,7 +199,8 @@ public:
 	void setCommodityUpdates(const unsigned char* payload, unsigned length);
 	void setTierResponse(const TierValues& tier);
 	void setEfficiencyLevel(unsigned char level);
-	void setResponseCodeNak(LinkLayerNakCode nak);
+	void setResponseCodeNak(LinkLayerNakCode nak, unsigned char raw);
+	void setResponseCodeNak(LinkLayerNakCode nak) { setResponseCodeNak(nak, static_cast<unsigned char>(nak)); }
 
 	std::future<ResponseCodes> getFuture();
 

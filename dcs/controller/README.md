@@ -45,6 +45,26 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
   optional for compatibility with older schedules.
 - `create_schedule.sh` creates a new schedule and archives the original entries.
 
+## Scheduled command outcomes
+
+`DISPATCHING` in the console log means a schedule row is due. Follow its
+`event_id` to the `command_completed` row in `cta_events.csv`. The existing
+`result` remains the protocol outcome. The `details` field adds an
+`execution=` assessment for scheduled commands.
+
+| Assessment | Meaning |
+| --- | --- |
+| `application_acknowledged` | Matching Application ACK or successful Intermediate reply. Check state and measurements for physical effect. |
+| `link_rejected` | Link NAK. See `nak_code` and `nak_reason` on this row. |
+| `application_rejected` | Basic Application NAK. See the application reason on this row. |
+| `application_error` | Nonzero Intermediate status. See the Intermediate response fields. |
+| `not_sent` | Local validation or negotiation prevented dispatch. |
+| `unknown` | The controller could not establish the outcome. A missing ACK does not prove the heater ignored the command. |
+
+An application timeout includes `link_ack=received`. A failed or partial
+write includes `transmission=failed_or_incomplete`. Neither causes the
+controller to retry a scheduled control command.
+
 ## Communication health
 
 Filter `cta_events.csv` on command `communication_health`. Monitoring is

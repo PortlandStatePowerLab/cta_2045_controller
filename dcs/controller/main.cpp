@@ -6,6 +6,7 @@
 #include "UCMImpl.h"
 #include <poll.h>
 #include "CtaEventLog.h"
+#include "CommandOutcome.h"
 #include "CtaUtcClock.h"
 #include "IntermediateResponseCode.h"
 #include "PowerLevelInput.h"
@@ -400,15 +401,18 @@ static void sendPendingEvent(ICEA2045DeviceUCM& device, char cmd, const string& 
 		const string reason = result.responesCode == ResponseCode::APPLICATION_NAK
 			? to_string(result.applicationNakReason) : result.responesCode == ResponseCode::NAK
 			? to_string(static_cast<int>(result.nak)) : "";
-		logCtaEvent("command_completed", "outbound", name, status, input, notice.details,
-			eventId, source, opcode1, opcode2, reason);
+		const CommandOutcome outcome(result, notice.details);
+		logCtaEvent("command_completed", "outbound", name, status, input,
+			source == "schedule" ? outcome.details : notice.details, eventId, source, opcode1, opcode2,
+			source == "schedule" ? outcome.code : reason, source == "schedule" ? outcome.reason : "");
 		cout << name << " " << notice.details << ": " << status;
 		if (!reason.empty()) cout << " (reason code " << reason << ')';
 		cout << endl;
 	}
 	catch (const exception& error)
 	{
-		logCtaEvent("command_exception", "outbound", name, "error", input, error.what(),
+		logCtaEvent("command_exception", "outbound", name, "error", input,
+			source == "schedule" ? string("execution=unknown ") + error.what() : error.what(),
 			eventId, source, opcode1, opcode2);
 		cout << name << " failed: " << error.what() << endl;
 	}
@@ -1639,7 +1643,7 @@ bool perform_command(GridRefresh& grid, TemperatureReadbacks& temperatures, char
 			commandCompleted = false;
 			logCtaEvent(
 				"command_rejected", "internal", commandName, "invalid_command",
-				argumentText, "", eventId, "schedule", opcode1, opcode2);
+				argumentText, "execution=not_sent", eventId, "schedule", opcode1, opcode2);
             break;
     }
 	if (commandCompleted)
@@ -1657,13 +1661,12 @@ bool perform_command(GridRefresh& grid, TemperatureReadbacks& temperatures, char
 			if (result.intermediateResponseCode != 0x00)
 				completionResult = intermediateName;
 		}
+		const CommandOutcome outcome(result);
 		logCtaEvent(
 			"command_completed", "outbound", commandName,
 			completionResult, argumentText,
-			"", eventId, "schedule", opcode1, opcode2,
-			result.responesCode == ResponseCode::APPLICATION_NAK
-				? to_string(result.applicationNakReason) : "",
-			"", "", "", intermediateCode, intermediateName);
+			outcome.details, eventId, "schedule", opcode1, opcode2,
+			outcome.code, outcome.reason, "", "", intermediateCode, intermediateName);
 
 		temperatures.command(result, tolower(cmd), argument, eventId);
 		const bool shouldScheduleReadback = tolower(cmd) == 'a'
@@ -1838,7 +1841,7 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 		{
 		    // passed & should act on it
 		    scheduleChanged = true;
-		    cout<<t<<','<<cmd<<','<<argumentText<<" (PASSED!)\n";
+		    cout<<t<<','<<cmd<<','<<argumentText<<" (DISPATCHING)\n";
 		    try
 		    {
 		    // Notices never execute the event or schedule temperature readbacks.
@@ -1874,7 +1877,7 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 		            scheduledCommandName(cmd),
 		            "error",
 		            argumentText,
-		            error.what(),
+		            string("execution=unknown ") + error.what(),
 		            eventId,
 		            "schedule",
 		            scheduledCommandOpcode1(cmd),

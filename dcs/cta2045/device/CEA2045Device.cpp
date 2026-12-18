@@ -650,7 +650,8 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 			m_processMessage->processLinkLayerAckNak(m_linkLayer, header, frameCode);
 			observeLinkFrame(m_processMessage, header);
 			const bool rejected = header->isLinkLayerNak();
-			const auto reason = ConvertEnums::convertLinkLayerNak(header->msgType2);
+			const auto rawReason = header->msgType2;
+			const auto reason = ConvertEnums::convertLinkLayerNak(rawReason);
 			// Only a definitive probe response changes the session's discovery result.
 			if (dynamic_cast<QueryMessageTypeSupported *>(message) &&
 				(!rejected || reason == LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE))
@@ -668,7 +669,7 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 			}
 			buffer.consume(sizeof(cea2045Link));
 			if (rejected)
-				message->setResponseCodeNak(reason);
+				message->setResponseCodeNak(reason, rawReason);
 			return !rejected;
 		}
 

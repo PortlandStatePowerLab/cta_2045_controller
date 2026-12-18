@@ -13,6 +13,7 @@
 #include <cta2045/message/UserPreference.h>
 #include "CtaUtcClock.h"
 #include "CtaEventLog.h"
+#include "CommandOutcome.h"
 #include "CtaRawMessageLog.h"
 #include "IntermediateResponseCode.h"
 #include <easylogging++.h>
@@ -301,54 +302,6 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST:
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST: return "6";
 	default: return "";
-	}
-}
-
-const char* linkNakReasonName(cea2045::LinkLayerNakCode reason)
-{
-	switch (reason)
-	{
-	case cea2045::LinkLayerNakCode::NO_REASON:
-		return "No reason";
-	case cea2045::LinkLayerNakCode::INVALID_BYTE:
-		return "Invalid byte";
-	case cea2045::LinkLayerNakCode::INVALID_LENGTH:
-		return "Invalid length";
-	case cea2045::LinkLayerNakCode::CHECKSUM_ERROR:
-		return "Checksum error";
-	case cea2045::LinkLayerNakCode::RESERVED:
-		return "Reserved";
-	case cea2045::LinkLayerNakCode::MESSAGE_TIMEOUT:
-		return "Message timeout";
-	case cea2045::LinkLayerNakCode::UNSUPPORTED_MESSAGE_TYPE:
-		return "Unsupported message type";
-	case cea2045::LinkLayerNakCode::REQUEST_NOT_SUPPORTED:
-		return "Request not supported";
-	case cea2045::LinkLayerNakCode::NONE:
-		return "Unknown link NAK reason";
-	}
-
-	return "Unknown link NAK reason";
-}
-
-const char* appNakReasonName(unsigned char reason)
-{
-	switch (reason)
-	{
-	case 0x00:
-		return "No reason given";
-	case 0x01:
-		return "Opcode1 not supported";
-	case 0x02:
-		return "Opcode2 invalid";
-	case 0x03:
-		return "Busy";
-	case 0x04:
-		return "Invalid message length";
-	case 0x05:
-		return "Customer override is in effect";
-	default:
-		return "Reserved or unknown application NAK reason";
 	}
 }
 

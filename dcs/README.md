@@ -158,6 +158,13 @@ or failure of the function call.
 
 ### Additional Testing Notes
 
+### Scheduled command reporting
+
+The schedule log marks dispatch separately from acknowledgment. For the
+execution assessment, NAK reason and original event ID, see
+[Scheduled command outcomes](controller/README.md#scheduled-command-outcomes).
+The CSV header and protocol result codes are unchanged.
+
 ### Startup discovery retries
 
 The controller applies the randomized retry recommendation in §6.1.5.2

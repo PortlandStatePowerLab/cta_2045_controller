@@ -1,4 +1,5 @@
 """Test reboot and late heater startup on a private Linux pseudo-terminal."""
+import csv
 import os
 from pathlib import Path
 import select
@@ -148,6 +149,76 @@ def exercise_discovery(proc, port, late):
         assert seen.count(expected) == 1, seen
 
 
+def check_scheduled_outcomes(work, port, env):
+    ack = bytes([6, 0])
+    replies = [ack + basic(3, 1), bytes([21, 3]), ack + basic(4, 5),
+               b"", ack, bytes([21, 254])]
+    expected = [
+        ("ok", "application_acknowledged", "", ""),
+        ("nak", "link_rejected", "3", "Checksum error"),
+        ("application_nak", "application_rejected", "5", "Customer override is in effect"),
+        ("no_ack_received", "unknown", "", ""),
+        ("timeout", "unknown link_ack=received", "", ""),
+        ("nak", "link_rejected", "254", "Reserved"),
+        ("message_type_unsupported", "not_sent", "", ""),
+    ]
+    header = "time,command,argument,event_id,value,units,efficiency\n"
+    (work / "schedule.csv").write_text(header + "".join(
+        f"1,s,{i},case{i},,,\n" for i in range(1, 7)) + "1,a,10,case7,20,0,\n")
+    path = work / "outcomes.csv"
+    serial, seen = bytearray(), []
+    with (work / "console.log").open("wb") as log, subprocess.Popen(
+            [work / "controller", "--schedule", "--outside-comm=manual", "--simple-time-sync=manual"],
+            cwd=work, env=dict(env, CTA_EVENT_LOG_PATH=str(path)), stdin=subprocess.PIPE,
+            stdout=log, stderr=subprocess.STDOUT) as proc:
+        try:
+            deadline = time.monotonic() + 30
+            while proc.poll() is None:
+                assert time.monotonic() < deadline, seen
+                if not select.select([port], [], [], 0.2)[0]:
+                    continue
+                serial.extend(os.read(port, 4096))
+                while len(serial) >= 2:
+                    if serial[0] in (6, 21):
+                        del serial[:2]
+                        continue
+                    if len(serial) < 4:
+                        break
+                    size = 6 + int.from_bytes(serial[2:4], "big")
+                    if len(serial) < size:
+                        break
+                    kind, payload = serial[1], bytes(serial[4:size-2])
+                    del serial[:size]
+                    if kind != 1:
+                        assert not payload  # Reject both probes. No Advanced Load Up on wire.
+                        os.write(port, bytes([21, 6]))
+                    elif payload[0] == 1:
+                        seen.append(payload[1])
+                        reply = replies[payload[1] - 1]
+                        if reply:
+                            os.write(port, reply)
+                    else:
+                        assert payload[0] == 18
+                        os.write(port, ack + basic(19, 1))
+                        proc.stdin.write(b"q\n")
+                        proc.stdin.flush()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert proc.returncode == 0 and seen == list(range(1, 7)), seen
+    console = (work / "console.log").read_bytes()
+    assert b"PASSED!" not in console and b"DISPATCHING" in console
+    with path.open(newline="") as source:
+        rows = [r for r in csv.DictReader(source)
+                if r["source"] == "schedule" and r["event"] == "command_completed"]
+    assert len(rows) == len(expected), rows
+    for i, (r, (result, assessment, code, reason)) in enumerate(zip(rows, expected), 1):
+        assert r["event_id"] == f"case{i}" and r["result"] == result, r
+        assert r["details"] == "execution=" + assessment, r
+        assert (r["nak_code"], r["nak_reason"]) == (code, reason), r
+    print("PASS: scheduled outcomes, event IDs, NAK reasons and no control retries")
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     master, slave = os.openpty()
@@ -164,6 +235,7 @@ def main():
                         "-I", root, "-I", root / "third_party", "-I", root / "controller",
                         main_cpp, *files, "-o", work / "controller"], cwd=work, check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CTA_")}
+        check_scheduled_outcomes(work, master, env)
         env["CTA_EVENT_LOG_PATH"] = str(work / "events.csv")
         with subprocess.Popen([work / "controller"], cwd=work, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
