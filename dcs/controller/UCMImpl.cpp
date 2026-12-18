@@ -248,6 +248,9 @@ const char* basicOpcodeName(unsigned char opcode)
 	case GRID_GUIDANCE: return "grid_guidance";
 	case PENDING_EVENT_TIME: return "pending_event_time";
 	case PENDING_EVENT_TYPE: return "pending_event_type";
+	case REBOOT_REQUEST: return "reboot";
+	case SLEEP_STATE: return "sleep";
+	case WAKE_STATE: return "wake_refresh";
 	case SIMPLE_TIME_SYNC: return "simple_time_sync";
 	case COMM_STATUS: return "outside_communication";
 	case CUST_OVERRIDE: return "customer_override";
@@ -1131,6 +1134,36 @@ void UCMImpl::processAppNakSent(unsigned char rejectedOpcode, unsigned char reas
 		reasonCode,
 		reasonCode,
 		reasonName);
+}
+
+void UCMImpl::processReboot(unsigned char type, bool inbound, bool acknowledged)
+{
+	if (acknowledged)
+	{
+		stopService = true;
+		restart = true;
+		grid.stop();
+	}
+	LOG(INFO) << (inbound ? "Inbound" : "Outbound") << " reboot type " << unsigned(type)
+		<< (acknowledged ? " acknowledged" : " ACK failed");
+	if (inbound)
+	{
+		logCtaEvent("command_received", "inbound", "reboot", "received",
+			to_string(type), "", "", "sgd", "26", to_string(type));
+		logCtaEvent("application_ack", "outbound", "reboot", acknowledged ? "sent" : "failed",
+			"", "", "", "controller", "3", "26");
+	}
+}
+
+void UCMImpl::processSleepWake(bool sleep, bool sent, GridRefresh::Clock::time_point received)
+{
+	const auto opcode = sleep ? SLEEP_STATE : WAKE_STATE;
+	const char* name = basicOpcodeName(opcode);
+	LOG(INFO) << "Received " << name << ", application ACK " << (sent ? "sent" : "failed");
+	logCtaEvent("command_received", "inbound", name, "received", "", "", "", "sgd", to_string(opcode), "0");
+	logCtaEvent("application_ack", "outbound", name, sent ? "sent" : "failed",
+		"", "", "", "controller", "3", to_string(opcode));
+	grid.signal(sleep, received);
 }
 
 void UCMImpl::processAppCustomerOverride(cea2045::cea2045Basic* message)

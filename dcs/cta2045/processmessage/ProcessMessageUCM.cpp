@@ -175,6 +175,7 @@ void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea20
 	constexpr unsigned char unsupportedOpcode = 0x01;
 	constexpr unsigned char invalidOpcode2 = 0x02;
 	constexpr unsigned char invalidApplicationLength = 0x04;
+	const auto received = std::chrono::steady_clock::now();
 	const unsigned short length = basic->getLength();
 	if (length == 0)
 	{
@@ -211,6 +212,26 @@ void ProcessMessageUCM::processBasicMessage(ILinkLayerCommSend *linkLayer, cea20
 		break;
 	case OPER_STATE_RESP:
 		m_ucm->processOperationalStateReceived(basic);
+		break;
+	case REBOOT_REQUEST:
+		if (basic->opCode2 > 1)
+			reject(invalidOpcode2);
+		else if (!m_ucm->supportsReboot())
+			reject(unsupportedOpcode);
+		else
+		{
+			const bool sent = sendBasicResponse(linkLayer, APP_ACK, opcode);
+			if (sent) m_rebootPending = true;
+			m_ucm->processReboot(basic->opCode2, true, sent);
+		}
+		break;
+	case SLEEP_STATE:
+	case WAKE_STATE:
+		if (basic->opCode2 != 0)
+			reject(invalidOpcode2);
+		else
+			m_ucm->processSleepWake(opcode == SLEEP_STATE,
+				sendBasicResponse(linkLayer, APP_ACK, opcode), received);
 		break;
 	case CUST_OVERRIDE:
 		if (basic->opCode2 > 1)

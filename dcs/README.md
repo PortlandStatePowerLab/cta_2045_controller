@@ -105,6 +105,7 @@ On startup, the program will send a few commands to the SGD to determine
 what features are supported. Next, the program runs in a loop waiting for user
 input to send commands to an SGD. The commands are a single character followed by 
 enter. The supported commands are as follows:
+B:	Reboot SGD (explicit confirmation required)
 c:	basic Critical Peak Event with param = 5
 e:	basic End Shed Event with param = 0
 g:	Grid Emergency (duration byte 0, unknown duration)
@@ -225,6 +226,61 @@ The first column is the Unix time for sending each notice.
 
 The Python master schedule and its generated rows are unchanged. The
 controller does not automatically announce future events.
+
+### Reboot
+
+Enter `B` on its own line. The next line must be exactly `SOFT` to request
+a heater reboot (`1A 00`) or `FACTORY RESET` to restore heater defaults and
+reboot (`1A 01`). **Factory reset can erase the heater's configuration.**
+Any other answer cancels. Reboot is interactive only in this controller.
+The device API accepts `basicReboot(0)` and `basicReboot(1)`.
+
+The SGD can also request either type of UCM reset. Reserved types get
+an application NAK. After sending an application ACK to the SGD or
+receiving a matching application ACK for its own request, the controller
+discards the old protocol session and starts discovery again. A link ACK
+alone, a NAK, timeout or failed application ACK write does not trigger
+the restart. Check `reboot` and `session_reset` in `cta_events.csv`.
+
+Both inbound modes create a fresh UCM with default protocol state. This
+implementation has no persistent UCM configuration store. Host launch
+options, logs and the external schedule survive both modes. The controller
+does not reboot the host or send shutdown commands during a session reset.
+Pending readbacks and cached load and price information are cleared.
+Startup repeats support probes, payload negotiation, clock setup and
+baseline queries. An SGD still booting may require another discovery
+attempt if it misses the normal startup retries.
+
+Run `python3 test/reboot_session.py` on Linux to exercise both directions
+on a private pseudo-terminal. The test builds in a temporary directory.
+
+### Sleep and Wake / Refresh
+
+The SGD sends Basic DR `14 00` (Sleep) or `15 00` (Wake / Refresh). Neither
+requires an operator command. The UCM acknowledges both, keeps the serial
+receiver running and pauses routine polls, temperature follow-ups, clock
+updates and the automatic Outside Communication heartbeat during Sleep.
+Startup, in-flight transactions, manual commands, scheduled events and
+shutdown recovery can still run.
+
+Wake also works without a preceding Sleep. A worker immediately requests
+a refresh of known grid information. It reports Found in automatic mode
+or after an accepted manual or scheduled Found, refreshes the last accepted
+active load command and relative price when available, then requests Set
+UTC Time subject to the usual clock and protocol checks. It does not force
+an off-hour Simple Time Sync. The cache lasts for this controller session.
+
+Finite durations count down during Sleep. Refresh rounds down to a
+representable duration, omits expired loads and promotes the next price
+when the current period ends. Durations without a known end retain their
+wire codes. Run Normal clears the cached load. A new Sleep cancels unsent
+refresh work. Routine service resumes after refresh.
+
+Check `sleep` and `wake_refresh` in `cta_events.csv` and individual command
+results. The 10-second budget begins when the Basic message is processed.
+A blocked serial transaction can still delay transmission. The worker
+logs `deadline_exceeded` if it runs out of time. A `finished` entry means
+the worker finished its attempts, not that every request was accepted.
 
 ### Simple Time Sync
 

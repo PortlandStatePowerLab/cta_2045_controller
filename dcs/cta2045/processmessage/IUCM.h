@@ -104,6 +104,7 @@
 #ifndef CEA2045_CEA2045_PROCESSMESSAGE_IUCM_H_
 #define CEA2045_CEA2045_PROCESSMESSAGE_IUCM_H_
 
+#include <chrono>
 #include "../message/ConvertEnums.h"
 #include "../message/CEA2045MessageDeviceInfoResponse.h"
 #include "../message/CEA2045MessageCommodityResponse.h"
@@ -162,6 +163,9 @@ public:
 	virtual void processAppNakReceived(cea2045Basic *message) = 0;
 	virtual void processAppNakSent(unsigned char, unsigned char, bool) {}
 	virtual void processOperationalStateReceived(cea2045Basic *message) = 0;
+	virtual bool supportsReboot() const { return false; }
+	virtual void processReboot(unsigned char, bool, bool) {}
+	virtual void processSleepWake(bool, bool, std::chrono::steady_clock::time_point) {}
 	virtual void processAppCustomerOverride(cea2045Basic *message) = 0;
 
 	virtual void processIncompleteMessage(const unsigned char *buffer, unsigned int numBytes) = 0;

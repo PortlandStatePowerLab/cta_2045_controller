@@ -337,7 +337,11 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 		else if (request->opCode1 == OPER_STATE_REQ
 			? basic->opCode1 == OPER_STATE_RESP
 			: basic->opCode1 == APP_ACK && basic->opCode2 == request->opCode1)
+		{
+			if (request->opCode1 == REBOOT_REQUEST)
+				m_processMessage->rebootAcknowledged(request->opCode2);
 			response->setResponseCode(ResponseCode::OK);
+		}
 		else
 			return false;
 	}
@@ -481,6 +485,11 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 	while (true)
 	{
 		const auto result = processReceiveBuffer(buffer, message);
+		if (m_processMessage && m_processMessage->rebootPending() && result != FrameResult::CompletedRequest)
+		{
+			message->setResponseCode(ResponseCode::REBOOT_PENDING);
+			return false;
+		}
 		if (result == FrameResult::CompletedRequest)
 			return true;
 		if (result == FrameResult::Processed)
@@ -547,6 +556,11 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 		}
 
 		const auto result = processReceiveBuffer(buffer);
+		if (m_processMessage && m_processMessage->rebootPending() && result != FrameResult::CompletedRequest)
+		{
+			message->setResponseCode(ResponseCode::REBOOT_PENDING);
+			return false;
+		}
 		const auto elapsed = timer.getElapsedMS();
 		if (m_discardUntilIdle || elapsed >= timeout)
 			break;
@@ -574,6 +588,13 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 	auto request = m_requestHandler.getNextRequest();
 	if (request == nullptr)
 		return;
+
+	// No old-session command may follow a successful Reboot exchange.
+	if (m_processMessage && m_processMessage->rebootPending())
+	{
+		request->setResponseCode(ResponseCode::REBOOT_PENDING);
+		return;
+	}
 
 	// A new negotiation invalidates any previous limit, even if the query times out.
 	if (request->getMessageCode() == MessageCode::MAX_PAYLOAD_REQUEST)

@@ -115,6 +115,7 @@ class ProcessMessageUCM : public IProcessMessage
 {
 private:
 	IUCM *m_ucm;
+	bool m_rebootPending = false;
 
 public:
 	ProcessMessageUCM(IUCM *ucm);
@@ -124,6 +125,12 @@ public:
 
 	virtual void processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message);
 
+	bool rebootPending() const override { return m_rebootPending; }
+	void rebootAcknowledged(unsigned char type) override
+	{
+		m_rebootPending = true;
+		m_ucm->processReboot(type, false, true);
+	}
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
 	void processTemperatureGetStatus(const unsigned char* payload) override
 	{

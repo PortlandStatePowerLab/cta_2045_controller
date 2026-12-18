@@ -108,6 +108,64 @@ static std::vector<Bytes> receive(const Bytes& incoming, bool shortResponseWrite
     return port.sent;
 }
 
+static void checkReboot()
+{
+    for (bool afterLinkAck : {false, true}) {
+        RecordingPort port({}, false);
+        LinkLayerCommImpl link(&port);
+        UCMImpl ucm;
+        ProcessMessageUCM processor(&ucm);
+        CEA2045DeviceUCM device(&link, &processor);
+        if (afterLinkAck) port.replyOnSend = {6, 0};
+        const auto reboot = makeFrame(8, 1, {0x1A, 0});
+        port.replyOnSend.insert(port.replyOnSend.end(), reboot.begin(), reboot.end());
+        auto active = device.basicShed(0);
+        device.processNextRequest();
+        assert(active.get().responesCode == ResponseCode::REBOOT_PENDING && ucm.restart);
+    }
+    for (unsigned char type : {0, 1}) {
+        for (bool failed : {false, true}) {
+            RecordingPort port(makeFrame(8, 1, {0x1A, type}), failed);
+            LinkLayerCommImpl link(&port);
+            UCMImpl ucm;
+            ProcessMessageUCM processor(&ucm);
+            CEA2045DeviceUCM device(&link, &processor);
+            ReceiveBuffer buffer(4102);
+            device.recvOne(buffer);
+            assert(ucm.restart == !failed && ucm.stopService == !failed);
+            assert(processor.rebootPending() == !failed);
+        }
+        RecordingPort port({}, false);
+        LinkLayerCommImpl link(&port);
+        UCMImpl ucm;
+        ProcessMessageUCM processor(&ucm);
+        CEA2045DeviceUCM device(&link, &processor);
+        for (unsigned bad : {2u, 255u, 256u}) {
+            bool rejected = false;
+            try { device.basicReboot(bad); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            assert(rejected);
+        }
+        auto send = [&](Bytes reply) {
+            port.sent.clear();
+            port.replyOnSend = {6, 0};
+            const auto frame = makeFrame(8, 1, reply);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+            auto result = device.basicReboot(type);
+            device.processNextRequest();
+            assert(port.sent.front() == makeFrame(8, 1, {0x1A, type}));
+            return result.get().responesCode;
+        };
+        assert(send({APP_NAK, 1}) == ResponseCode::APPLICATION_NAK && !ucm.restart);
+        assert(send({APP_ACK, SHED}) == ResponseCode::TIMEOUT && !ucm.restart);
+        assert(send({APP_ACK, 0x1A}) == ResponseCode::OK && ucm.restart);
+        port.sent.clear();
+        auto stale = device.basicShed(0);
+        device.processNextRequest();
+        assert(stale.get().responesCode == ResponseCode::REBOOT_PENDING && port.sent.empty());
+    }
+}
+
 static void checkOutboundReplies()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
@@ -117,6 +175,18 @@ static void checkOutboundReplies()
         const std::vector<Bytes> expected{linkAck, makeFrame(0x08, 0x01, {opcode, code})};
         assert(receive(makeFrame(0x08, 0x01, payload)) == expected);
     };
+    for (unsigned char opcode : {SLEEP_STATE, WAKE_STATE}) {
+        checkBasicReply({opcode, 0}, APP_ACK, opcode);
+        checkBasicReply({opcode, 1}, APP_NAK, 2);
+        checkBasicReply({opcode}, APP_NAK, 4);
+        checkBasicReply({opcode, 0, 0}, APP_NAK, 4);
+    }
+    checkBasicReply({0x1A, 0}, APP_ACK, 0x1A);
+    checkBasicReply({0x1A, 1}, APP_ACK, 0x1A);
+    checkBasicReply({0x1A, 2}, APP_NAK, 2);
+    checkBasicReply({0x1A, 255}, APP_NAK, 2);
+    checkBasicReply({0x1A}, APP_NAK, 4);
+    checkBasicReply({0x1A, 0, 0}, APP_NAK, 4);
     checkBasicReply({0xFF, 0}, APP_NAK, 0x01);
     checkBasicReply({CUST_OVERRIDE, 2}, APP_NAK, 0x02);
     checkBasicReply({CUST_OVERRIDE}, APP_NAK, 0x04);
@@ -1141,6 +1211,47 @@ public:
     std::future<ResponseCodes> intermediateGetTemperatureOffset(unsigned char code) override { return reply(code); }
 };
 
+static void checkGridRefresh()
+{
+    struct Device : TemperatureDevice {
+        std::future<ResponseCodes> basicShed(unsigned char code) override { return reply(code); }
+        std::future<ResponseCodes> basicEndShed(unsigned char) override { return reply(-3); }
+        std::future<ResponseCodes> basicPresentRelativePrice(unsigned char code) override { return reply(code); }
+    } device;
+    GridRefresh grid;
+    GridRefresh::Clock::time_point deadline;
+    assert(!grid.paused());
+    grid.signal(true);
+    assert(grid.paused());
+    grid.signal(false);
+    assert(grid.wait(deadline) && grid.current(deadline));
+    assert(!grid.current(GridRefresh::Clock::now()));
+    grid.command(device, {'s', 0, 0, 0, false, 0});
+    grid.setPrice(device, {true, false, 12, 0, 0});
+    auto report = [](const char*, unsigned, const ResponseCodes& r) { assert(r.responesCode == ResponseCode::OK); };
+    grid.replay(device, deadline, report);
+    assert((device.requests == std::vector<int>{0, 12, 0, 12}));
+    grid.signal(true);
+    grid.replay(device, deadline, report);
+    assert(device.requests.size() == 4);
+    grid.command(device, {'e', 0, 0, 0, false, 0});
+    grid.signal(false);
+    assert(grid.wait(deadline));
+    grid.signal(false);
+    assert(!grid.current(deadline) && grid.wait(deadline));
+    grid.replay(device, deadline, report);
+    assert((device.requests == std::vector<int>{0, 12, 0, 12, -3, 12}));
+    grid.stop();
+    assert(!grid.wait(deadline));
+    GridRefresh::Load shed{'s', 10, 0, 0, false, 0};
+    assert(shed.remaining(38).argument == 9 && !shed.remaining(200).command);
+    GridRefresh::Load advanced{'a', 3, 10, 3, true, 80};
+    assert(advanced.remaining(61).argument == 1 && !advanced.remaining(180).command);
+    GridRefresh::Price rates{true, true, 10, 20, 10};
+    assert(rates.remaining(38).duration == 9);
+    assert(!rates.remaining(200).grouped && rates.remaining(200).present == 20);
+}
+
 static void checkTemperatureReadbacks()
 {
     using Seconds = std::chrono::seconds;
@@ -1596,6 +1707,8 @@ int main()
     assert(exchange(true, {{APP_ACK, OPER_STATE_REQ}}).responesCode == ResponseCode::TIMEOUT);
     assert(exchange(true, {{APP_ACK, OPER_STATE_REQ}, {OPER_STATE_RESP, 4}}).responesCode == ResponseCode::OK);
     checkOutboundReplies();
+    checkReboot();
+    checkGridRefresh();
     checkPayloadLimits();
     checkIntermediatePayloads();
     checkFrameLog();

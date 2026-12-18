@@ -310,6 +310,13 @@ std::future<ResponseCodes> CEA2045DeviceUCM::basicPendingEventTime(unsigned char
 		PENDING_EVENT_TIME, durationCode));
 }
 
+std::future<ResponseCodes> CEA2045DeviceUCM::basicReboot(unsigned resetType)
+{
+	if (resetType > 1)
+		throw std::invalid_argument("Reserved reboot type");
+	return queueRequest(new Basic(MessageCode::BASIC_REBOOT_REQUEST, REBOOT_REQUEST, resetType));
+}
+
 std::future<ResponseCodes> CEA2045DeviceUCM::basicPendingEventType(unsigned char opcode)
 {
 	if (!isPendingEventType(opcode))

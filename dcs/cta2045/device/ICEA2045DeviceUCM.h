@@ -181,6 +181,7 @@ public:
 	virtual std::future<ResponseCodes> basicCriticalPeakEvent(unsigned char eventDuration) = 0;
 	virtual std::future<ResponseCodes> basicEndShed(unsigned char durationToNextEvent) = 0;
 	virtual std::future<ResponseCodes> basicPendingEventTime(unsigned char durationCode) = 0;
+	virtual std::future<ResponseCodes> basicReboot(unsigned resetType) = 0;
 	virtual std::future<ResponseCodes> basicPendingEventType(unsigned char opcode) = 0;
 	virtual std::future<ResponseCodes> basicSimpleTimeSync(unsigned weekday, unsigned hour) = 0;
 	virtual std::future<ResponseCodes> basicGridGuidance(unsigned char indicator) = 0;

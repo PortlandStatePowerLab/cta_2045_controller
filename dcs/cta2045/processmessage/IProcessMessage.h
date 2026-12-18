@@ -126,6 +126,8 @@ public:
 
 	virtual void processMessageTypeSupported(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;
 
+	virtual bool rebootPending() const { return false; }
+	virtual void rebootAcknowledged(unsigned char) {}
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic) = 0;
 	// Returns true if the application payload was recognized and accepted for decoding.
 	virtual bool processIntermediateMessage(ILinkLayerCommSend *linkLayer, cea2045MessageHeader *message) = 0;

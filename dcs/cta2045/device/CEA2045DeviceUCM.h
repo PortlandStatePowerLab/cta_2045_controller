@@ -179,6 +179,7 @@ public:
 	std::future<ResponseCodes> basicCriticalPeakEvent(unsigned char eventDuration);
 	std::future<ResponseCodes> basicEndShed(unsigned char durationToNextEvent);
 	std::future<ResponseCodes> basicPendingEventTime(unsigned char durationCode) override;
+	std::future<ResponseCodes> basicReboot(unsigned resetType) override;
 	std::future<ResponseCodes> basicPendingEventType(unsigned char opcode) override;
 	std::future<ResponseCodes> basicSimpleTimeSync(unsigned weekday, unsigned hour) override;
 	std::future<ResponseCodes> basicGridGuidance(unsigned char indicator) override;

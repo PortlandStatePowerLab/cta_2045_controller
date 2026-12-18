@@ -4,6 +4,7 @@
  */
 
 #include "UCMImpl.h"
+#include <poll.h>
 #include "CtaEventLog.h"
 #include "CtaUtcClock.h"
 #include "IntermediateResponseCode.h"
@@ -46,8 +47,8 @@ INITIALIZE_EASYLOGGINGPP
 #include <cta2045/util/MSTimer.h>
 #include <cta2045/linklayer/SerialFrameLog.h>
 
-bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
-void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
+bool perform_command(GridRefresh& grid, TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev);
+void commodity_service_loop(GridRefresh& grid, TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	std::chrono::steady_clock::time_point nextUtcSync);
@@ -667,7 +668,7 @@ static string describePriceByte(unsigned char code, bool duration = false)
 	return description.str() + ')';
 }
 
-static void sendRelativePrice(ICEA2045DeviceUCM& device, const string& input, bool grouped)
+static void sendRelativePrice(GridRefresh& grid, ICEA2045DeviceUCM& device, const string& input, bool grouped)
 {
 	istringstream fields(input);
 	string current, next, seconds, extra;
@@ -692,9 +693,7 @@ static void sendRelativePrice(ICEA2045DeviceUCM& device, const string& input, bo
 		input, details, "", "interactive", opcode1, opcode2);
 	try
 	{
-		const auto result = grouped
-			? device.basicRelativePriceGroup(presentCode, nextCode, durationCode).get()
-			: device.basicPresentRelativePrice(presentCode).get();
+		const auto result = grid.setPrice(device, {true, grouped, presentCode, nextCode, durationCode});
 		const string status = responseCodeName(result.responesCode);
 		string reason;
 		if (result.responesCode == ResponseCode::APPLICATION_NAK)
@@ -716,10 +715,42 @@ static void sendRelativePrice(ICEA2045DeviceUCM& device, const string& input, bo
 	}
 }
 
+// A peer reboot must interrupt both the menu and any secondary prompt.
+// Read one line without buffering input beyond the current command.
+static bool readCommand(const atomic<bool>& restart, string& line)
+{
+	cout.flush();
+	line.clear();
+	while (!restart)
+	{
+		pollfd input{STDIN_FILENO, POLLIN, 0};
+		const int ready = poll(&input, 1, 100);
+		if (ready < 0 && errno != EINTR) return false;
+		if (ready <= 0) continue;
+		char c;
+		const auto count = read(STDIN_FILENO, &c, 1);
+		if (count < 0 && errno == EINTR) continue;
+		if (count <= 0) return !line.empty();
+		if (c == '\n') return !restart;
+		if (c != '\r') line += c;
+	}
+	return false;
+}
+
+static bool waitForDelay(const atomic<bool>& restart, int seconds)
+{
+	for (int i = 0; i < seconds * 10 && !restart; ++i)
+		this_thread::sleep_for(chrono::milliseconds(100));
+	return !restart;
+}
+
+enum class SessionResult { Quit, Restart, Error };
+static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
+	bool automaticOutsideComm, bool hourlySimpleSync);
+
 int main(int argc, char* argv[])
 {
 	MSTimer timer;
-	bool shutdown = false;
 	bool scheduleEnabled = false;
 	bool automaticOutsideComm = false;
 	bool hourlySimpleSync = true;
@@ -751,7 +782,6 @@ int main(int argc, char* argv[])
 
 	SerialFrameLog::start();
 	CEA2045SerialPort sp("/dev/ttyUSB0");
-	UCMImpl ucm;
 	logCtaEvent(
 		"controller_started", "internal", "controller", "started",
 		"", "", "", "controller");
@@ -768,21 +798,66 @@ int main(int argc, char* argv[])
 		"serial_open", "internal", "serial_port", "ok",
 		"/dev/ttyUSB0", "", "", "controller");
 
-	//shared_ptr<ICEA2045DeviceUCM> device = make_shared<DeviceFactory::createUCM(&sp, &ucm)>();
-    //auto device = mak
-	//shared_ptr<ICEA2045DeviceUCM> device = make_shared<DeviceFactory::createUCM>(&sp,&ucm);
-    std::shared_ptr<ICEA2045DeviceUCM> device(DeviceFactory::createUCM(&sp,&ucm));
-    //device = make_shared<ICEA2045DeviceUCM>();
-    //device = DeviceFactory::createUCM(&sp,&ucm);
+	// Keep the port, host schedule and log writers alive across protocol sessions.
+	SessionResult session;
+	do
+	{
+		session = runSession(sp, scheduleEnabled, automaticOutsideComm, hourlySimpleSync);
+		if (session == SessionResult::Restart)
+		{
+			logCtaEvent("session_reset", "internal", "reboot", "restarting", "", "", "", "controller");
+			cout << "Reboot acknowledged. Restarting CTA-2045 discovery." << endl;
+		}
+	} while (session == SessionResult::Restart);
+	sp.close();
+	SerialFrameLog::stop();
+	logCtaEvent("controller_stopped", "internal", "controller", "stopped",
+		"", "", "", "controller");
+	return session == SessionResult::Error ? 1 : 0;
+}
+
+static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
+	bool automaticOutsideComm, bool hourlySimpleSync)
+{
+	UCMImpl ucm;
+	bool shutdown = false;
+	auto& stopService = ucm.stopService;
+	std::shared_ptr<ICEA2045DeviceUCM> device(DeviceFactory::createUCM(&sp, &ucm));
 
 	if (!device->start())
 	{
 		LOG(ERROR) << "failed to start CTA-2045 device service";
-		return 1;
+		return SessionResult::Error;
 	}
 	logCtaEvent(
 		"communication_started", "internal", "cta2045", "started",
 		"", "", "", "controller");
+
+	auto& grid = ucm.grid;
+	std::thread wakeWorker([&] {
+		GridRefresh::Clock::time_point deadline;
+		while (grid.wait(deadline))
+		{
+			try
+			{
+				if ((automaticOutsideComm || grid.connected()) && grid.current(deadline))
+					reportOutsideCommunication(*device, OutsideCommuncatonStatusCode::Found, "wake_refresh");
+				grid.replay(*device, deadline, [](const char* name, unsigned argument, const ResponseCodes& result) {
+					logCtaEvent("command_completed", "outbound", name, queryCompletion(result),
+						to_string(argument), "", "", "wake_refresh");
+				});
+				if (grid.current(deadline))
+					syncUtcTime(*device, "wake_refresh");
+				const char* status = GridRefresh::Clock::now() >= deadline ? "deadline_exceeded" :
+					grid.current(deadline) ? "finished" : "superseded";
+				logCtaEvent("refresh", "internal", "wake_refresh", status, "", "", "", "controller");
+			}
+			catch (const exception& error)
+			{
+				logCtaEvent("refresh", "internal", "wake_refresh", "error", "", error.what(), "", "controller");
+			}
+		}
+	});
 
 	const bool allowDataLink = probeMessageType(*device, true);
 	if (!allowDataLink)
@@ -849,14 +924,14 @@ int main(int argc, char* argv[])
 	LOG(INFO) << "outside communication mode is "
 		<< (automaticOutsideComm ? "auto (4-minute refresh)" : "manual");
 	SimpleTimeSyncSchedule simpleSync(hourlySimpleSync);
-	std::atomic<bool> stopService(false);
 	std::thread commodity([&] {
-		commodity_service_loop(temperatures, simpleSync, device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
+		commodity_service_loop(grid, temperatures, simpleSync, device, scheduleEnabled, automaticOutsideComm, stopService, nextUtcSync);
 	});
 	bool reportedDisconnected = false;
-    sleep(5);
-	while (!shutdown)
+    waitForDelay(ucm.restart, 5);
+	while (!shutdown && !ucm.restart)
 	{
+        cout<<"B- Reboot SGD (requires confirmation)\n";
         cout<<"a- Advanced Loadup\n";
 		cout<<"c- Critical Peak Event\n";
         cout<<"e- End shed/Normal\n";
@@ -894,7 +969,7 @@ int main(int argc, char* argv[])
         cout<<"q- Quit\n";
         cout<<"enter choice: ";
 		string commandInput;
-		if (!getline(cin, commandInput))
+		if (!readCommand(ucm.restart, commandInput))
 		{
 			shutdown = true;
 			break;
@@ -905,6 +980,31 @@ int main(int argc, char* argv[])
 
 		switch (c)
 		{
+			case 'B':
+			{
+				if (commandInput != "B") break;
+				cout << "Type SOFT to reboot the heater or FACTORY RESET to erase its configuration "
+					<< "and reboot. Anything else cancels: ";
+				string confirmation;
+				if (!readCommand(ucm.restart, confirmation)) { shutdown = true; break; }
+				if (confirmation != "SOFT" && confirmation != "FACTORY RESET")
+				{
+					cout << "Reboot cancelled." << endl;
+					break;
+				}
+				const unsigned type = confirmation == "SOFT" ? 0 : 1;
+				const string code = to_string(type);
+				logCtaEvent("command_sent", "outbound", "reboot", "pending",
+					code, "", "", "interactive", "26", code);
+				const auto result = device->basicReboot(type).get();
+				const string status = responseCodeName(result.responesCode);
+				logCtaEvent("command_completed", "outbound", "reboot", status,
+					code, "", "", "interactive", "26", code,
+					result.responesCode == ResponseCode::APPLICATION_NAK
+						? to_string(result.applicationNakReason) : "");
+				cout << "Reboot request: " << status << endl;
+				break;
+			}
 			case 'a':
 				{
 					// Values exactly matching spec example
@@ -913,9 +1013,9 @@ int main(int argc, char* argv[])
 					unsigned char units = 0x03;    // 1000Wh units
 					
 					std::cout << "Advanced Load Up initiated with spec values..." << std::endl;
-					temperatures.command(device->intermediateSetAdvancedLoadUp(duration, value, units).get(), c, duration, "");
+					temperatures.command(grid.command(*device, {c, duration, value, units, false, 0}), c, duration, "");
 					cout << "Loading..."<< endl;
-					sleep(15);
+					if (!waitForDelay(ucm.restart, 15)) break;
 
 					cout << "Querying operational state after CRITICAL PEAK EVENT..." << endl;
 					device->basicQueryOperationalState().get();
@@ -924,9 +1024,9 @@ int main(int argc, char* argv[])
 
 			case 'c':
 				cout << "Sending CRITICAL PEAK EVENT..." << endl;
-				temperatures.command(device->basicCriticalPeakEvent(0).get(), c, 0, "");
+				temperatures.command(grid.command(*device, {c, 0, 0, 0, false, 0}), c, 0, "");
 				cout << "Loading..."<< endl;
-				sleep(15);
+				if (!waitForDelay(ucm.restart, 15)) break;
 
 				cout << "Querying operational state after CRITICAL PEAK EVENT..." << endl;
 				device->basicQueryOperationalState().get();
@@ -934,9 +1034,9 @@ int main(int argc, char* argv[])
 
 			case 'e':
 				cout << "Sending END SHED..." << endl;
-				temperatures.command(device->basicEndShed(0).get(), c, 0, "");
+				temperatures.command(grid.command(*device, {c, 0, 0, 0, false, 0}), c, 0, "");
 				cout << "Loading..."<< endl;
-				sleep(15);
+				if (!waitForDelay(ucm.restart, 15)) break;
 
 				cout << "Querying operational state after END SHED..." << endl;
 				device->basicQueryOperationalState().get();
@@ -949,7 +1049,7 @@ int main(int argc, char* argv[])
 					"Event type (1=Shed, 6=Power Level, 10=Critical Peak, 11=Grid Emergency, "
 					"23=Load Up, 2=cancel notice): ");
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				PendingEventInput notice;
 				if (!parsePendingEvent(c, input, notice))
 				{
@@ -969,16 +1069,16 @@ int main(int argc, char* argv[])
 			{
 				cout << "Time to use energy (0=bad, 1=neutral, 2=preferred): ";
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				sendGridGuidance(*device, input);
 				break;
 			}
 
 			case 'g':
 				cout << "Sending GRID EMERGENCY..." << endl;
-				temperatures.command(device->basicGridEmergency(0).get(), c, 0, "");
+				temperatures.command(grid.command(*device, {c, 0, 0, 0, false, 0}), c, 0, "");
 				cout << "Loading..."<< endl;
-				sleep(15);
+				if (!waitForDelay(ucm.restart, 15)) break;
 
 				cout << "Querying operational state after GRID EMERGENCY..." << endl;
 				device->basicQueryOperationalState().get();
@@ -986,9 +1086,9 @@ int main(int argc, char* argv[])
 
 			case 'l':
 				cout << "Sending LOAD UP..." << endl;
-				temperatures.command(device->basicLoadUp(0).get(), c, 0, "");
+				temperatures.command(grid.command(*device, {c, 0, 0, 0, false, 0}), c, 0, "");
 				cout << "Loading..."<< endl;
-				sleep(15);
+				if (!waitForDelay(ucm.restart, 15)) break;
 
 				cout << "Querying operational state after LOAD UP..." << endl;
 				device->basicQueryOperationalState().get();
@@ -996,10 +1096,9 @@ int main(int argc, char* argv[])
 
 			case 'o':
 				cout << "Sending outside communication command..." << endl;
-				device->basicOutsideCommConnectionStatus(
-					OutsideCommuncatonStatusCode::Found).get();
+				grid.found(*device);
 				cout << "Loading..."<< endl;
-				sleep(10);
+				if (!waitForDelay(ucm.restart, 10)) break;
 				cout << "Querying operational state after OUTSIDE COMMUNICATION..." << endl;
 				device->basicQueryOperationalState().get();
 				break;
@@ -1009,7 +1108,7 @@ int main(int argc, char* argv[])
 				cout << "Enter absorb or produce followed by a whole percentage (0-100), "
 					 << "for example absorb 50: ";
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				PowerLevelInput power{};
 				if (!parsePowerLevelInput(input, power))
 				{
@@ -1028,7 +1127,7 @@ int main(int argc, char* argv[])
 					argument, "", "", "interactive", "6", opcode2);
 				try
 				{
-					const auto result = device->basicPowerLevel(power.opcode2).get();
+					const auto result = grid.command(*device, {c, power.opcode2, 0, 0, false, 0});
 					temperatures.command(result, c, 0, "");
 					const string status = responseCodeName(result.responesCode);
 					const string reason = result.responesCode == ResponseCode::APPLICATION_NAK
@@ -1062,16 +1161,16 @@ int main(int argc, char* argv[])
 					: "Enter present price ratio (e.g. 1.0). ")
 					<< "Use unknown for any unknown value: ";
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
-				sendRelativePrice(*device, input, grouped);
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
+				sendRelativePrice(grid, *device, input, grouped);
 				break;
 			}
 
 			case 's':
 				cout << "Sending SHED..." << endl;
-				temperatures.command(device->basicShed(0).get(), c, 0, "");
+				temperatures.command(grid.command(*device, {c, 0, 0, 0, false, 0}), c, 0, "");
 				cout << "Loading..."<< endl;
-				sleep(15);
+				if (!waitForDelay(ucm.restart, 15)) break;
 
 				cout << "Querying operational state after SHED..." << endl;
 				device->basicQueryOperationalState().get();
@@ -1081,7 +1180,7 @@ int main(int argc, char* argv[])
 				{
 					cout << "Customer override? (0 = No, 1 = Yes): ";
 					string overrideInput;
-					if (!getline(cin, overrideInput))
+					if (!readCommand(ucm.restart, overrideInput))
 					{
 						shutdown = true;
 						break;
@@ -1109,6 +1208,8 @@ int main(int argc, char* argv[])
 			case 'z':
 			{
 				stopService = true;
+				grid.stop();
+				wakeWorker.join();
 				commodity.join();
 				TemperatureCheck recovery(TemperatureCheck::Clock::now(), "post_run_normal", "");
 				bool verifyNormal = false;
@@ -1129,7 +1230,7 @@ int main(int argc, char* argv[])
 				reportOutsideCommunication(*device, OutsideCommuncatonStatusCode::No, "shutdown");
 				reportedDisconnected = true;
 				cout << "Loading..."<< endl;
-				sleep(2);
+				if (!waitForDelay(ucm.restart, 2)) break;
 
 				cout << "Querying operational state after normal command..." << endl;
 				device->basicQueryOperationalState().get();
@@ -1149,7 +1250,7 @@ int main(int argc, char* argv[])
             {
                 cout << "Basic DR opcode in decimal (blank=current offset; 1=Shed, 10=Critical Peak): ";
                 string input;
-                if (!getline(cin, input)) { shutdown = true; break; }
+                if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
                 istringstream fields(input);
                 fields >> ws;
                 const bool hasCode = !fields.eof();
@@ -1191,7 +1292,7 @@ int main(int argc, char* argv[])
 					 << "Example: 4 0 1 sets a 4 F offset for Shed. "
 					 << "Omit the opcode to request an immediate offset.\n> ";
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				sendTemperatureOffset(temperatures, *device, input);
 				break;
 			}
@@ -1206,7 +1307,7 @@ int main(int argc, char* argv[])
 					  "Examples: 42 60 75  or  42 60 75 0 0 30\n> "
 					: "Enter the event ID and optional end randomization in minutes (e.g. 42): ");
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				sendCyclingCommand(temperatures, *device, input, start);
 				break;
 			}
@@ -1219,7 +1320,7 @@ int main(int argc, char* argv[])
 				cout << (setting ? "Enter type and level (0-10 low to high, or 0-255 for manufacturer types): "
 					: "Enter type: ");
 				string line;
-				if (!getline(cin, line)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, line)) { shutdown = true; break; }
 				UserPreference input;
 				if (!parsePreferenceInput(line, setting, input))
 				{
@@ -1241,7 +1342,7 @@ int main(int argc, char* argv[])
 				else
 					cout << "Enter index.\n";
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				ActivationInput request;
 				if (!parseActivationInput(input, setting, request))
 				{
@@ -1259,7 +1360,7 @@ int main(int argc, char* argv[])
 				cout << "Enter tier (0-6 or 255 for none), optionally expiration (UTC seconds since "
 					 << "2000-01-01) and next tier. Example: 2 900000000 3\n> ";
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				TierValues tier;
 				if (!parseTierInput(input, tier))
 				{
@@ -1276,7 +1377,7 @@ int main(int argc, char* argv[])
 			{
 				cout << "Set device efficiency (0=off, 1-9=least to most efficient, 10=vacation): ";
 				string input;
-				if (!getline(cin, input)) { shutdown = true; break; }
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 				unsigned char level = 0;
 				if (!parseDecimalByte(input, level) || level > 10)
 				{
@@ -1299,7 +1400,7 @@ int main(int argc, char* argv[])
 						 << "(-32767 to 32767 or unchanged). Use both <value> for equal setpoints.\n"
 						 << "Examples: 3 0 120 unchanged, or 3 0 both 120\n> ";
 					string input;
-					if (!getline(cin, input)) { shutdown = true; break; }
+					if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
 					SetpointInput setpoints{};
 					if (!parseSetpointInput(input, setpoints))
 					{
@@ -1334,25 +1435,17 @@ int main(int argc, char* argv[])
 	}
 
 	stopService = true;
+	grid.stop();
+	if (wakeWorker.joinable()) wakeWorker.join();
 	if (commodity.joinable())
 		commodity.join();
-	if (automaticOutsideComm && !reportedDisconnected)
+	if (!ucm.restart && automaticOutsideComm && !reportedDisconnected)
 		reportOutsideCommunication(*device, OutsideCommuncatonStatusCode::No, "shutdown");
 	device->shutDown();
-	SerialFrameLog::stop();
-	logCtaEvent(
-		"controller_stopped", "internal", "controller", "stopped",
-		"", "", "", "controller");
-
-	//delete (device);
-
-	return 0;
-
-
+	return ucm.restart ? SessionResult::Restart : SessionResult::Quit;
 }
 
-
-bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev){
+bool perform_command(GridRefresh& grid, TemperatureReadbacks& temperatures, char cmd, unsigned int argument, unsigned int value, unsigned int units, bool hasEfficiency, unsigned int efficiency, const string& eventId, std::shared_ptr<ICEA2045DeviceUCM> dev){
 	if (tolower(cmd) == 'v')
 	{
 		performAdvancedLoadUpReadback(eventId, argument, dev);
@@ -1373,46 +1466,15 @@ bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int 
 	ResponseCodes result;
 	bool commandCompleted = true;
     switch (tolower(cmd)){
-		case 'a':
-			cout << "advanced load up"<< endl;
-			if (hasEfficiency)
-				result = dev->intermediateSetAdvancedLoadUp(
-					static_cast<unsigned short>(argument),
-					static_cast<unsigned short>(value),
-					static_cast<unsigned char>(units),
-					static_cast<unsigned char>(efficiency)).get();
-			else
-				result = dev->intermediateSetAdvancedLoadUp(
-					static_cast<unsigned short>(argument),
-					static_cast<unsigned short>(value),
-					static_cast<unsigned char>(units)).get();
-			break;
-		case 's':
-            cout<<"shedding"<<endl;
-	    result = dev->basicShed(static_cast<unsigned char>(argument)).get();
+        case 'a': case 's': case 'e': case 'l': case 'g': case 'c':
+            cout << commandName << endl;
+            result = grid.command(*dev, {static_cast<char>(tolower(cmd)), argument,
+                value, units, hasEfficiency, efficiency});
             break;
-        case 'e':
-	    result = dev->basicEndShed(static_cast<unsigned char>(argument)).get();
-            cout<<"endshedding"<<endl;
+        case 'o':
+            cout << "outside communication found" << endl;
+            result = grid.found(*dev);
             break;
-        case 'l':
-            cout<<"loading up"<<endl;
-	    result = dev->basicLoadUp(static_cast<unsigned char>(argument)).get();
-            break;
-        case 'g':
-            cout<<"grid emergency"<<endl;
-	    result = dev->basicGridEmergency(static_cast<unsigned char>(argument)).get();
-            break;
-        case 'c':
-            cout<<"critical peak event"<<endl;
-	    result = dev->basicCriticalPeakEvent(static_cast<unsigned char>(argument)).get();
-            break;
-		case 'o':
-			cout<<"outside communication found"<<endl;
-			result = dev->basicOutsideCommConnectionStatus(
-				OutsideCommuncatonStatusCode::Found).get();
-            break;
-
         default:
 			commandCompleted = false;
 			logCtaEvent(
@@ -1454,7 +1516,7 @@ bool perform_command(TemperatureReadbacks& temperatures, char cmd, unsigned int 
 }
 
 
-void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
+void commodity_service_loop(GridRefresh& grid, TemperatureReadbacks& temperatures, SimpleTimeSyncSchedule& simpleSync,
 	std::shared_ptr<ICEA2045DeviceUCM> dev,
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	chrono::steady_clock::time_point nextUtcSync){
@@ -1471,7 +1533,7 @@ void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSc
     auto nextOutsideComm = chrono::steady_clock::now();
     auto refreshOutsideCommunication = [&] {
         const auto now = chrono::steady_clock::now();
-        if (!stop && automaticOutsideComm && now >= nextOutsideComm)
+        if (!stop && !grid.paused() && automaticOutsideComm && now >= nextOutsideComm)
         {
             nextOutsideComm = now + outsideCommInterval;
             reportOutsideCommunication(*dev, OutsideCommuncatonStatusCode::Found,
@@ -1480,7 +1542,7 @@ void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSc
     };
     while (!stop)
     {
-	serviceSimpleTimeSync(*dev, simpleSync);
+	if (!grid.paused()) serviceSimpleTimeSync(*dev, simpleSync);
 	refreshOutsideCommunication();
 	if (scheduleEnabled)
 	{
@@ -1624,7 +1686,7 @@ void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSc
 		        sendPendingEvent(*dev, cmd, argumentText, notice, eventId, "schedule");
 		        continue;
 		    }
-		    const bool shouldScheduleReadback = perform_command(temperatures,
+		    const bool shouldScheduleReadback = perform_command(grid, temperatures,
 		        cmd,
 		        static_cast<unsigned int>(argumentValue),
 		        static_cast<unsigned int>(advancedValue),
@@ -1684,13 +1746,13 @@ void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSc
 	}
 	}
 	// ------------------------------ end of scheduler ----------------------
-	if (!stop) temperatures.runDue(*dev);
-	if (!stop && chrono::steady_clock::now() >= nextUtcSync)
+	if (!stop && !grid.paused()) temperatures.runDue(*dev);
+	if (!stop && !grid.paused() && chrono::steady_clock::now() >= nextUtcSync)
 		nextUtcSync = syncUtcTime(*dev, "periodic");
 
 	// Commodity polling uses a 60-second clock while operational-state polling
 	// uses a 30-second clock.
-	if (!stop && chrono::steady_clock::now() >= nextCommodityRead)
+	if (!stop && !grid.paused() && chrono::steady_clock::now() >= nextCommodityRead)
 	{
 	    // dev->intermediateGetDeviceInformation().get();
 	    logCtaEvent(
@@ -1724,7 +1786,7 @@ void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSc
 	            "query_exception", "outbound", "get_commodity", "error",
 	            "", error.what(), "", "periodic", "6", "0");
 	    }
-        if (!stop && !presentTemperatureNotImplemented)
+        if (!stop && !grid.paused() && !presentTemperatureNotImplemented)
         {
             try
             {
@@ -1744,7 +1806,7 @@ void commodity_service_loop(TemperatureReadbacks& temperatures, SimpleTimeSyncSc
 	        nextCommodityRead = chrono::steady_clock::now() + commodityInterval;
 	}
 
-	if (!stop && chrono::steady_clock::now() >= nextOperationalStateRead)
+	if (!stop && !grid.paused() && chrono::steady_clock::now() >= nextOperationalStateRead)
 	{
 	    logCtaEvent(
 	        "query_sent", "outbound", "query_operational_state", "pending",

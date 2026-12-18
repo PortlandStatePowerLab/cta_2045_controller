@@ -11,6 +11,8 @@
 
 #include <cta2045/processmessage/IUCM.h>
 
+#include <atomic>
+#include "GridRefresh.h"
 #include <condition_variable>
 
 #include <mutex>
@@ -84,6 +86,12 @@ public:
 	virtual void processAppNakReceived(cea2045::cea2045Basic *message);
 	void processAppNakSent(unsigned char rejectedOpcode, unsigned char reason, bool sent) override;
 	virtual void processOperationalStateReceived(cea2045::cea2045Basic *message);
+	GridRefresh grid;
+	std::atomic<bool> stopService{false};
+	std::atomic<bool> restart{false};
+	bool supportsReboot() const override { return true; }
+	void processReboot(unsigned char type, bool inbound, bool acknowledged) override;
+	void processSleepWake(bool sleep, bool sent, GridRefresh::Clock::time_point received) override;
 	virtual void processAppCustomerOverride(cea2045::cea2045Basic *message);
 	virtual void processIncompleteMessage(const unsigned char *buffer, unsigned int numBytes);
 };
