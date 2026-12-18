@@ -103,6 +103,8 @@
 
 #include "LinkLayerCommImpl.h"
 #include "SerialFrameLog.h"
+#include <chrono>
+#include <thread>
 
 #include "../message/CEA2045Message.h"
 
@@ -110,7 +112,6 @@ namespace cea2045 {
 
 LinkLayerCommImpl::LinkLayerCommImpl(ICommunicationPort* communicationPort) :
 	m_communicationPort(communicationPort),
-	m_tma(40, false),
 	m_tar(100, false)
 {
 }
@@ -151,6 +152,12 @@ int LinkLayerCommImpl::LinkLayerCommImpl::sendResponse(const unsigned char *buff
 
 //======================================================================================
 
+static void waitBeforeLinkReply()
+{
+	// Table 6-3, tMA and tRA. Retain the existing delay from reply preparation.
+	std::this_thread::sleep_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(40));
+}
+
 int LinkLayerCommImpl::sendLinkLayerAck()
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
@@ -160,8 +167,7 @@ int LinkLayerCommImpl::sendLinkLayerAck()
 	link.msgType1 = LINK_LAYER_ACK_MSG_TYP1;
 	link.msgType2 = LINK_LAYER_ACK_MSG_TYP2;
 
-	m_tma.reset();
-	m_tma.sleep();
+	waitBeforeLinkReply();
 
 	return send((unsigned char*)&link, sizeof(link));
 }
@@ -177,8 +183,7 @@ int LinkLayerCommImpl::sendLinkLayerNak(LinkLayerNakCode nak)
 	link.msgType1 = LINK_LAYER_NAK_MSG_TYP1;
 	link.msgType2 = (unsigned char)nak;
 
-	m_tma.reset();
-	m_tma.sleep();
+	waitBeforeLinkReply();
 
 	return send((unsigned char*)&link, sizeof(link));
 }

@@ -88,6 +88,12 @@ has status `invalid_ack`. It does not generate a successful Link ACK event.
 If a probe receives only malformed ACKs, it reports `no_ack_received` and
 retains the previous support state.
 
+Link ACK/NAK waits use a monotonic clock so setting the Pi's date or time
+cannot extend or shorten those waits. The controller still compares
+`schedule.csv` timestamps with the system clock and records wall-clock
+timestamps in the CSV logs. Verify physical timing separately on the
+station's USB-to-RS-485 adapter.
+
 ## Reviewing interruptions after a run
 
 After the serial worker stops, the controller writes a `communication_summary`

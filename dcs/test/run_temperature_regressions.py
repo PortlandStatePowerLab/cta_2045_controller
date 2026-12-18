@@ -22,11 +22,13 @@ def main():
         controllers = [str(path) for path in sorted((root / "controller").glob("*.cpp"))
                        if path.name != "main.cpp"]
         link = [str(library), "-Wl,-rpath," + str(build)]
-        for name in ("main", "device_information_privacy", "present_temperature_parser",
+        for name in ("link_ack_clock", "main", "device_information_privacy", "present_temperature_parser",
                      "basic_request_completion"):
             source = root / ("controller" if name == "main" else "test") / (name + ".cpp")
             executable = build / name
             support_sources = controllers
+            if name == "link_ack_clock":
+                support_sources = [str(root / "test/unit/linklayer/ProcessMessageMock.cpp")]
             if name == "basic_request_completion":
                 support_sources = controllers + [str(root / "test" / path) for path in (
                     "unit/linklayer/LinkLayerMock.cpp",

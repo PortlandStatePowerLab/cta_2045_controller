@@ -172,6 +172,15 @@ consumes a malformed `06 xx` pair without sending a reply, reporting contact
 or changing discovery results. A pending request keeps its original ACK
 deadline. A following ACK or NAK can still complete the link exchange.
 
+### Link ACK/NAK timing
+
+The 200 ms receive wait and 40 ms outgoing ACK/NAK delay use
+`std::chrono::steady_clock`. Partial reads share the original wait budget.
+The receive wait starts after the request write returns and the outgoing
+delay starts during reply preparation. Neither timestamp measures the
+physical end of a frame on a USB-to-RS-485 adapter. Application timers
+and incomplete-frame handling still use their existing timers.
+
 ### Intermediate reply matching
 
 For Intermediate requests the controller checks both opcode bytes against

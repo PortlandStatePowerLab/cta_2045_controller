@@ -601,8 +601,9 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageCode frameCode,
 	std::chrono::steady_clock::time_point *ackReceived)
 {
-	const unsigned int timeout = 200;
-	MSTimer timer(timeout);
+	using Clock = std::chrono::steady_clock;
+	const auto start = Clock::now();
+	const auto timeout = std::chrono::milliseconds(200);
 	while (true)
 	{
 		auto *header = reinterpret_cast<cea2045MessageHeader *>(
@@ -644,10 +645,11 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 			message->setResponseCode(ResponseCode::REBOOT_PENDING);
 			return false;
 		}
-		const auto elapsed = timer.getElapsedMS();
+		// Round elapsed time down so the integer poll timeout includes the last partial ms.
+		const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
 		if (m_discardUntilIdle || elapsed >= timeout)
 			break;
-		if (result == FrameResult::Incomplete && m_linkLayer->recv(buffer, timeout - elapsed) == 0)
+		if (result == FrameResult::Incomplete && m_linkLayer->recv(buffer, (timeout - elapsed).count()) == 0)
 			break;
 	}
 	m_processMessage->observeCommunication(CommunicationSignal::NoAck);

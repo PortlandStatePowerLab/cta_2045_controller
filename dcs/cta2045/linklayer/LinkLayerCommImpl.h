@@ -119,10 +119,6 @@ private:
 	ICommunicationPort *m_communicationPort;
 
 	//
-	// min time from message received to corresponding ack/nak
-	MSTimer m_tma;
-
-	//
 	// min time between sending the ack and the associated application response
 	MSTimer m_tar;
 
