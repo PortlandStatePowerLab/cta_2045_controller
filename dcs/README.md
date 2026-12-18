@@ -178,8 +178,21 @@ The 200 ms receive wait and 40 ms outgoing ACK/NAK delay use
 `std::chrono::steady_clock`. Partial reads share the original wait budget.
 The receive wait starts after the request write returns and the outgoing
 delay starts during reply preparation. Neither timestamp measures the
-physical end of a frame on a USB-to-RS-485 adapter. Application timers
-and incomplete-frame handling still use their existing timers.
+physical end of a frame on a USB-to-RS-485 adapter.
+
+### Application response timing
+
+For Basic and Intermediate DR, the controller allows 3,100 ms from the
+read containing the end of the Link ACK to the first read containing the
+reply (100 ms tAR plus 3,000 ms tAAR, Tables 6-3 and 6-4). A frame that
+starts in time has up to 500 ms from its first read to finish (tML).
+Unrelated frames do not restart the response window. Late starts go
+through ordinary unsolicited processing. Maximum payload negotiation
+retains its separate 3,000 ms wait for a complete reply.
+
+The shared protocol timer uses steady_clock for the outgoing 100 ms
+application delay and incomplete-frame timeout. Read timestamps are
+host observations subject to USB buffering and scheduling latency.
 
 ### Intermediate reply matching
 

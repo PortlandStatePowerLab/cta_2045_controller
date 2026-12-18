@@ -94,6 +94,22 @@ cannot extend or shorten those waits. The controller still compares
 timestamps in the CSV logs. Verify physical timing separately on the
 station's USB-to-RS-485 adapter.
 
+For a bench check of Table 6-3, identify the adapter and driver with
+`lsusb -t` and `readlink -f /sys/class/tty/ttyUSB0/device/driver` on the Pi.
+Capture the RS-485 traffic during discovery and normal polling. Measure
+from the final stop bit of each request to the first start bit of its
+Link ACK or NAK (40–200 ms). Compare the controller outcome for each
+exchange with the capture. Use the serial CSV to match frames by order
+and bytes. Its host timestamps cannot establish those wire boundaries.
+
+Basic and Intermediate DR requests allow up to 3,100 ms after the observed
+Link ACK for the reply to start and up to 500 ms from its first observed
+bytes to finish. Prompt replies complete immediately after processing.
+Slow or missing replies can delay the next queued command or poll. The
+poll intervals, schedule timestamps and CSV formats are unchanged.
+For bench verification, compare both the reply start and frame duration
+against the bus capture, especially for long commodity replies.
+
 ## Reviewing interruptions after a run
 
 After the serial worker stops, the controller writes a `communication_summary`

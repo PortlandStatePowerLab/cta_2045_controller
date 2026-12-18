@@ -134,7 +134,12 @@ int ReceiveBuffer::read(ICommunicationPort *port, unsigned int waitMS)
 	int bytesRead = port->recv(m_buffer + m_numBytes, m_bufferLength - m_numBytes, waitMS);
 
 	if (bytesRead > 0)
+	{
+		m_lastRead = std::chrono::steady_clock::now();
+		if (!m_numBytes)
+			m_firstRead = m_lastRead;
 		m_numBytes += bytesRead;
+	}
 
 	return bytesRead;
 }
@@ -150,7 +155,12 @@ void ReceiveBuffer::consume(unsigned int count)
 {
 	m_numBytes -= count;
 	if (m_numBytes > 0)
+	{
+		// The parser reads again only for an incomplete frame. Any trailing
+		// bytes arrived in the read that completed the consumed frame.
+		m_firstRead = m_lastRead;
 		std::memmove(m_buffer, m_buffer + count, m_numBytes);
+	}
 }
 
 //======================================================================================

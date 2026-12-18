@@ -559,10 +559,38 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 
 bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 {
-	const unsigned int timeout = 3000;
-	MSTimer timer(timeout);
+	using namespace std::chrono;
+	const bool application = message->getMessageCode() != MessageCode::MAX_PAYLOAD_REQUEST;
+	// Tables 6-3 and 6-4: tAR + tAAR limits the start, tML limits the frame.
+	// The consumed ACK's read time survives logging and callback processing.
+	const auto startDeadline = application ? buffer.lastRead() + milliseconds(3100)
+		: steady_clock::now() + milliseconds(3000);
+	unsigned int timedOutBytes = 0;
 	while (true)
 	{
+		auto deadline = startDeadline;
+		if (application && buffer.getNumBytes())
+		{
+			if (buffer.firstRead() > startDeadline)
+			{
+				// Leave late traffic for ordinary unsolicited frame handling.
+				break;
+			}
+			deadline = buffer.firstRead() + milliseconds(500);
+			if (buffer.lastRead() > deadline)
+			{
+				// A delayed read can also contain the next independent frame.
+				timedOutBytes = buffer.getNumBytes();
+				auto* header = reinterpret_cast<cea2045MessageHeader*>(
+					const_cast<unsigned char*>(buffer.getBuffer()));
+				if (timedOutBytes >= sizeof(cea2045Link) && header->isLinkLayerAckNak())
+					timedOutBytes = sizeof(cea2045Link);
+				else if (timedOutBytes >= sizeof(*header) && header->getLength() <= MAX_PAYLOAD_BYTES)
+					timedOutBytes = std::min<unsigned int>(timedOutBytes,
+						sizeof(*header) + header->getLength() + sizeof(unsigned short));
+				break;
+			}
+		}
 		const auto result = processReceiveBuffer(buffer, message);
 		if (m_processMessage && m_processMessage->rebootPending() && result != FrameResult::CompletedRequest)
 		{
@@ -574,17 +602,22 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 		if (result == FrameResult::Processed)
 			continue;
 
-		const auto elapsed = timer.getElapsedMS();
-		if (elapsed >= timeout || m_linkLayer->recv(buffer, timeout - elapsed) == 0)
+		const auto remaining = deadline - steady_clock::now();
+		auto wait = duration_cast<milliseconds>(remaining);
+		if (wait < remaining)
+			wait += milliseconds(1);
+		if (wait.count() <= 0 || m_linkLayer->recv(buffer, wait.count()) == 0)
+		{
+			timedOutBytes = buffer.getNumBytes();
 			break;
+		}
 	}
 
-	if (buffer.getNumBytes() > 0)
+	if (timedOutBytes)
 	{
-		SerialFrameLog::received(buffer.getBuffer(), buffer.getNumBytes(), "incomplete");
-		m_processMessage->processIncompleteMessage(m_linkLayer, buffer.getBuffer(),
-			buffer.getNumBytes());
-		buffer.reset();
+		SerialFrameLog::received(buffer.getBuffer(), timedOutBytes, "incomplete");
+		m_processMessage->processIncompleteMessage(m_linkLayer, buffer.getBuffer(), timedOutBytes);
+		buffer.consume(timedOutBytes);
 	}
 	if (message->getMessageCode() != MessageCode::MAX_PAYLOAD_REQUEST)
 		m_processMessage->observeCommunication(CommunicationSignal::ResponseTimeout);

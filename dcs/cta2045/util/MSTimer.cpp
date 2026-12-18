@@ -103,8 +103,7 @@
 
 #include "MSTimer.h"
 
-#include <unistd.h>
-#include <stdio.h>
+#include <thread>
 
 namespace cea2045 {
 
@@ -114,10 +113,7 @@ MSTimer::MSTimer(unsigned long int durationMS, bool expired) :
 	reset();
 
 	if (expired)
-	{
-		m_timerStart.tv_sec = 0;
-		m_timerStart.tv_usec = 0;
-	}
+		m_timerStart -= std::chrono::milliseconds(m_durationMS);
 }
 
 //======================================================================================
@@ -130,30 +126,22 @@ MSTimer::~MSTimer()
 
 void MSTimer::reset()
 {
-	gettimeofday(&m_timerStart, NULL);
+	m_timerStart = std::chrono::steady_clock::now();
 }
 
 //======================================================================================
 
 unsigned long int MSTimer::getElapsedMS()
 {
-	struct timeval now;
-
-	gettimeofday(&now, NULL);
-
-	return (now.tv_sec * 1000 + now.tv_usec / 1000) - (m_timerStart.tv_sec * 1000 + m_timerStart.tv_usec / 1000);
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - m_timerStart).count();
 }
 
 //======================================================================================
 
 void MSTimer::sleep()
 {
-	unsigned long int elapsedMS = getElapsedMS();
-
-	if (elapsedMS < m_durationMS)
-	{
-		usleep((m_durationMS - elapsedMS) * 1000);
-	}
+	std::this_thread::sleep_until(m_timerStart + std::chrono::milliseconds(m_durationMS));
 
 	reset();
 }

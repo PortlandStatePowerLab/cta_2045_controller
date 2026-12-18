@@ -6,7 +6,7 @@
 #include <cta2045/linklayer/LinkLayerCommImpl.h>
 #include "unit/linklayer/ProcessMessageMock.h"
 
-// Override only this Linux test executable's wall clock, including MSTimer reads.
+// Override only this Linux test executable's wall clock.
 static int offsetSeconds = 0;
 extern "C" int gettimeofday(timeval* tv, void*) noexcept
 {
@@ -49,6 +49,10 @@ struct ClockPort : ICommunicationPort {
 int main()
 {
     for (int jump : {-3600, 3600}) {
+        MSTimer timer(500);
+        offsetSeconds = jump;
+        assert(!timer.isExpired());
+        offsetSeconds = 0;
         ClockPort port(jump);
         LinkLayerCommImpl link(&port);
         ProcessMessageMock processor;
@@ -56,6 +60,10 @@ int main()
         auto probe = device.querySuportDataLinkMessages();
         device.processNextRequest();
         assert(probe.get().responesCode == ResponseCode::OK && port.reads == 2);
+        const unsigned char response[] = {8, 1};
+        auto beforeResponse = steady_clock::now();
+        link.sendResponse(response, sizeof(response));
+        assert(port.sent - beforeResponse >= milliseconds(100));
         auto start = steady_clock::now();
         link.sendLinkLayerAck();
         assert(port.sent - start >= milliseconds(40));

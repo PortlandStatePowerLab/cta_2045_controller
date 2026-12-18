@@ -1550,6 +1550,61 @@ static void checkAdvancedLoadUp()
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
 }
 
+static void checkApplicationTiming()
+{
+    struct TimedPort : RecordingPort {
+        TimedPort() : RecordingPort({}, false) {}
+        std::vector<std::pair<int, Bytes>> reads;
+        std::vector<int> waits;
+        int recv(unsigned char* buffer, int length, int wait) override {
+            waits.push_back(wait);
+            if (reads.empty()) return 0;
+            const auto next = reads.front();
+            reads.erase(reads.begin());
+            // A scheduled reader can return after its poll deadline.
+            std::this_thread::sleep_for(std::chrono::milliseconds(next.first));
+            incoming = next.second;
+            return RecordingPort::recv(buffer, length, wait);
+        }
+    } port;
+    LinkLayerCommImpl link(&port);
+    ProcessMessageMock processor;
+    CEA2045DeviceUCM device(&link, &processor);
+    const Bytes ack{6, 0};
+    const Bytes reply = makeFrame(8, 1, {APP_ACK, SHED});
+    const Bytes head(reply.begin(), reply.begin() + 3), tail(reply.begin() + 3, reply.end());
+    const auto shed = [&]() {
+        port.waits.clear();
+        auto pending = device.basicShed(0);
+        device.processNextRequest();
+        assert(port.reads.empty());
+        return pending.get().responesCode;
+    };
+    port.reads = {{0, ack}, {3010, head}, {120, tail}};
+    assert(shed() == ResponseCode::OK);
+    assert(port.waits.at(1) > 3000 && port.waits[1] <= 3100);
+    assert(port.waits.at(2) > 120 && port.waits[2] <= 500);
+
+    port.reads = {{0, ack}, {3110, reply}};
+    assert(shed() == ResponseCode::TIMEOUT && processor.incompleteCount == 0);
+    const auto previous = processor.basicCount;
+    Bytes batch = tail;
+    batch.insert(batch.end(), reply.begin(), reply.end());
+    port.reads = {{0, ack}, {0, head}, {510, batch}};
+    assert(shed() == ResponseCode::TIMEOUT && processor.incompleteCount == 1);
+    assert(processor.basicCount == previous + 1);
+
+    port.reads = {{0, ack}, {20, makeFrame(8, 1, {APP_ACK, LOADUP})}};
+    assert(shed() == ResponseCode::TIMEOUT);
+    assert(port.waits.at(2) < port.waits.at(1));
+    port.reads = {{0, ack}};
+    port.waits.clear();
+    auto query = device.queryMaxPayload();
+    device.processNextRequest();
+    assert(query.get().responesCode == ResponseCode::TIMEOUT);
+    assert(port.waits.at(1) > 2900 && port.waits[1] <= 3000);
+}
+
 static void checkFailedRequestWrites()
 {
     struct FailedPort : RecordingPort {
@@ -2316,6 +2371,7 @@ int main()
 {
     checkChecksumAlignment();
     checkFailedRequestWrites();
+    checkApplicationTiming();
     assert(exchange(false, {{APP_ACK, SHED}}).responesCode == ResponseCode::OK);
     assert(exchange(false, {{APP_ACK, LOADUP}}).responesCode == ResponseCode::TIMEOUT);
     assert(exchange(false, {{CUST_OVERRIDE, 1}, {APP_ACK, SHED}}).responesCode == ResponseCode::OK);

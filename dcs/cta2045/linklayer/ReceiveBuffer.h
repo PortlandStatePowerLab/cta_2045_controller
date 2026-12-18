@@ -105,6 +105,7 @@
 #define CEA2045_CEA2045_RECEIVEBUFFER_H_
 
 #include "../communicationport/ICommunicationPort.h"
+#include <chrono>
 
 namespace cea2045 {
 
@@ -115,6 +116,7 @@ private:
 
 	unsigned int m_bufferLength;
 	unsigned int m_numBytes;
+	std::chrono::steady_clock::time_point m_firstRead{}, m_lastRead{};
 
 public:
 	ReceiveBuffer(unsigned int bufferLength);
@@ -127,6 +129,8 @@ public:
 
 	const unsigned char *getBuffer();
 	unsigned int getNumBytes();
+	std::chrono::steady_clock::time_point firstRead() const { return m_firstRead; }
+	std::chrono::steady_clock::time_point lastRead() const { return m_lastRead; }
 };
 
 } /* namespace cea2045 */

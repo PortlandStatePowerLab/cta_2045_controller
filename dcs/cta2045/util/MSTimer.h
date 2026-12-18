@@ -104,14 +104,14 @@
 #ifndef MSTIMER_H_
 #define MSTIMER_H_
 
-#include <sys/time.h>
+#include <chrono>
 
 namespace cea2045 {
 
 class MSTimer
 {
 private:
-	struct timeval m_timerStart;
+	std::chrono::steady_clock::time_point m_timerStart;
 
 	unsigned long int m_durationMS;
 
