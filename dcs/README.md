@@ -127,7 +127,9 @@ p:	basic Power Level with param = 63 (approx 50%)
 q:	shutdown
 r:	basic Present Relative Price with param = 101 (approx 2x)
 s:	basic Shed Event with param = 5
-C:	intermediate Get Commodity
+C:	intermediate Get Commodity (all)
+H:	discover commodity types and update intervals (read-only)
+J:	individual commodity diagnostic (decimal 0-11, no measurement CSV row)
 O:	intermediate Get TemperatureOffset
 S:	intermediate Get SetPoint
 T:	intermediate Get Present Temperature

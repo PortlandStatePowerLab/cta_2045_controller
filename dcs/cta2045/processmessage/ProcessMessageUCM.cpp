@@ -358,6 +358,11 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 			return true;
 		}
 
+		case IntermediateTypeCode::COMMODITY_SUBSCRIPTION_RESPONSE:
+			// A late reply must not replace the current session's discovery results.
+			linkLayer->sendLinkLayerAck();
+			return length >= 3 && length % 3 == 0;
+
 		case IntermediateTypeCode::COMMODITY_RESPONSE:
 		{
 			cea2045CommodityResponse *commodityResponse = (cea2045CommodityResponse *)message;
@@ -365,7 +370,7 @@ bool ProcessMessageUCM::processIntermediateMessage(ILinkLayerCommSend *linkLayer
 			if (!commodityResponse->hasValidPayload())
 				return acknowledgeMalformedReply();
 
-			m_ucm->processCommodityResponse(commodityResponse);
+			// Only a matched GET can contribute measurements. ACK late replies here.
 
 			linkLayer->sendLinkLayerAck();
 

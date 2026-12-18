@@ -135,6 +135,14 @@ enum class ResponseCode
 	REBOOT_PENDING
 };
 
+struct CommodityUpdate
+{
+	unsigned char rawType;
+	unsigned short seconds;
+	unsigned char code() const { return rawType & 0x7F; }
+	bool measured() const { return (rawType & 0x80) != 0; }
+};
+
 struct ResponseCodes
 {
 	ResponseCode responesCode;
@@ -146,6 +154,7 @@ struct ResponseCodes
 	UserPreference preference;
 	ActivationReply activation;
 	TierValues tier;
+	std::vector<CommodityUpdate> commodityUpdates;
 	int efficiencyLevel = -1; // Present only for a successful SGD efficiency GET.
 };
 
@@ -178,6 +187,7 @@ public:
 	int ambiguousStatus() const { return m_ambiguousStatus; }
 	void setPreferenceResponse(const UserPreference& reply);
 	void setActivationResponse(const ActivationReply& reply);
+	void setCommodityUpdates(const unsigned char* payload, unsigned length);
 	void setTierResponse(const TierValues& tier);
 	void setEfficiencyLevel(unsigned char level);
 	void setResponseCodeNak(LinkLayerNakCode nak);

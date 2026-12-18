@@ -32,6 +32,7 @@
 #include <array>
 
 //#include <QCoreApplication>
+#include <algorithm>
 #include <iostream>
 #include <cctype>
 #include <sstream>
@@ -459,6 +460,45 @@ static void activationCommand(ICEA2045DeviceUCM& device, bool setting, const Act
 	}
 }
 
+static void discoverCommodities(ICEA2045DeviceUCM& device, vector<CommodityUpdate>& available)
+{
+	const string command = "get_commodity_subscription";
+	logCtaEvent("query_sent", "outbound", command, "pending", "", "", "", "interactive", "6", "1");
+	try
+	{
+		const auto reply = device.intermediateGetCommoditySubscription().get();
+		const string status = queryCompletion(reply);
+		const bool received = reply.responesCode == ResponseCode::OK && reply.hasIntermediateResponseCode;
+		const string code = received ? to_string(reply.intermediateResponseCode) : "";
+		if (received)
+			logCtaEvent("intermediate_response", "inbound", command, status, "", "", "",
+				"device_response", "6", "129", "", "", "", "", code, status);
+		if (!reply.commodityUpdates.empty())
+		{
+			available = reply.commodityUpdates;
+			cout << "Supported commodities and fastest update intervals" << endl;
+			for (const auto& update : available)
+			{
+				const string details = UCMImpl::describeCommodityUpdate(update);
+				cout << static_cast<int>(update.code()) << "  " << details << endl;
+				LOG(INFO) << "Commodity " << static_cast<int>(update.code()) << " " << details;
+				logCtaEvent("commodity_update_frequency", "inbound", command, status,
+					to_string(update.code()), details, "", "device_response", "6", "129", "", "", "", "", code, status);
+			}
+		}
+		else
+			cout << "Commodity discovery failed: " << status << endl;
+		logCtaEvent("query_completed", "outbound", command, status, "", "", "", "interactive", "6", "1",
+			reply.responesCode == ResponseCode::NAK ? to_string(static_cast<int>(reply.nak)) : "",
+			"", "", "", code, received ? status : "");
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("query_exception", "outbound", command, "error", "", error.what(), "", "interactive", "6", "1");
+		cout << "Commodity discovery failed: " << error.what() << endl;
+	}
+}
+
 static void tierCommand(ICEA2045DeviceUCM& device, const TierValues* requested)
 {
 	const string command = requested ? "set_tier" : "get_tier";
@@ -820,6 +860,7 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 	bool automaticOutsideComm, bool hourlySimpleSync)
 {
 	UCMImpl ucm;
+	vector<CommodityUpdate> availableCommodities; // Last successful discovery in this session.
 	bool shutdown = false;
 	auto& stopService = ucm.stopService;
 	std::shared_ptr<ICEA2045DeviceUCM> device(DeviceFactory::createUCM(&sp, &ucm));
@@ -933,6 +974,9 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 	{
         cout<<"B- Reboot SGD (requires confirmation)\n";
         cout<<"a- Advanced Loadup\n";
+		cout<<"C- Get all commodities\n";
+		cout<<"H- Discover supported commodities and update intervals\n";
+		cout<<"J- Read one commodity (diagnostic)\n";
 		cout<<"c- Critical Peak Event\n";
         cout<<"e- End shed/Normal\n";
         cout<<"g- Grid Emergency\n";
@@ -1240,6 +1284,39 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 					temperatures.pair(*device, recovery);
 				}
 				shutdown = true;
+				break;
+			}
+			case 'H':
+				discoverCommodities(*device, availableCommodities);
+				break;
+			case 'J':
+			{
+				cout << "Commodity code (0-11): 0 consumed, 1 produced, 2/4 gas, 3/5 water, "
+					"6/7 total/present storage, 8/9 rated consumption/production, "
+					"10/11 advanced total/present storage\n> ";
+				string input;
+				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
+				istringstream fields(input);
+				int code;
+				string extra;
+				if (!(fields >> code) || code < 0 || code > 11 || (fields >> extra))
+				{
+					cout << "Invalid commodity code. No command sent." << endl;
+					break;
+				}
+				if (!availableCommodities.empty() && std::none_of(availableCommodities.begin(),
+					availableCommodities.end(), [code](const CommodityUpdate& item) { return item.code() == code; }))
+					cout << "Code absent from last discovery. Sending diagnostic request." << endl;
+				logCtaEvent("query_sent", "outbound", "get_individual_commodity", "pending",
+					to_string(code), "", "", "interactive", "6", "0");
+				auto reply = device->intermediateGetCommodity(code).get();
+				string result = responseCodeName(reply.responesCode);
+				if (reply.hasIntermediateResponseCode && reply.intermediateResponseCode)
+					result = intermediateResponseCodeName(reply.intermediateResponseCode);
+				logCtaEvent("query_completed", "outbound", "get_individual_commodity", result,
+					to_string(code), "", "", "interactive", "6", "0");
+				if (reply.responesCode != ResponseCode::OK)
+					cout << "Commodity query failed: " << result << endl;
 				break;
 			}
 			case 'C':

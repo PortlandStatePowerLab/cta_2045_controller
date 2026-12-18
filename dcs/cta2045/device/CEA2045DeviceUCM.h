@@ -139,7 +139,9 @@ public:
 	std::future<ResponseCodes> intermediateGetDeviceInformation();
 	std::future<ResponseCodes> intermediateSetUtcTime(
 		std::uint32_t seconds, std::int8_t zone, std::uint8_t dst) override;
+	std::future<ResponseCodes> intermediateGetCommoditySubscription() override;
 	std::future<ResponseCodes> intermediateGetCommodity();
+	std::future<ResponseCodes> intermediateGetCommodity(unsigned char code);
 	std::future<ResponseCodes> intermediateGetTemperatureOffset();
 	std::future<ResponseCodes> intermediateGetTemperatureOffset(unsigned char basicDrCode);
 	std::future<ResponseCodes> intermediateGetSetPoint();

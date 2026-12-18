@@ -206,6 +206,7 @@ const char* messageCodeName(cea2045::MessageCode code)
 	case cea2045::MessageCode::SET_TIER_REQUEST: return "set_tier";
 	case cea2045::MessageCode::DEVICE_INFORMATION_REQUEST:
 		return "device_information";
+	case cea2045::MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST: return "get_commodity_subscription";
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST:
 		return "get_commodity";
 	case cea2045::MessageCode::GET_TEMPERATURE_OFFSET:
@@ -297,6 +298,7 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::TERMINATE_CYCLING_REQUEST: return "4";
 	case cea2045::MessageCode::SET_TEMPERATURE_OFFSET_REQUEST: return "3";
 	case cea2045::MessageCode::GET_TEMPERATURE_OFFSET: return "3";
+	case cea2045::MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST:
 	case cea2045::MessageCode::GET_COMMODITY_REQUEST: return "6";
 	default: return "";
 	}
@@ -359,13 +361,13 @@ const char* commodityCodeName(unsigned char code)
 	case 1:
 		return "Electricity produced (W & W-hr)";
 	case 2:
-		return "Natural gas";
+		return "Natural gas (ft3/h and ft3)";
 	case 3:
-		return "Water";
+		return "Water (gal/h and gal)";
 	case 4:
-		return "Natural gas";
+		return "Natural gas (m3/h and m3)";
 	case 5:
-		return "Water";
+		return "Water (L/h and L)";
 	case 6:
 		return "Total energy storage/take capacity (W-hr)";
 	case 7:
@@ -381,6 +383,11 @@ const char* commodityCodeName(unsigned char code)
 	default:
 		return "Reserved commodity code";
 	}
+}
+
+string commodityValue(int64_t value, const char* unavailable = "")
+{
+	return value == cea2045::commodityUnavailable ? unavailable : to_string(value);
 }
 
 bool commodityUsesInstantaneousRate(unsigned char code)
@@ -648,6 +655,38 @@ void UCMImpl::processDeviceInfoResponse(cea2045::cea2045DeviceInfoResponse* mess
 
 //======================================================================================
 
+string UCMImpl::describeCommodityUpdate(const cea2045::CommodityUpdate& update)
+{
+	string description = commodityCodeName(update.code());
+	description += update.measured() ? " measured" : " estimated";
+	description += " update=";
+	if (update.seconds == 0)
+		return description + "<1 s";
+	if (update.seconds == 0xFFFF)
+		return description + "unknown or unpredictable";
+	return description + to_string(update.seconds) + " s";
+}
+
+void UCMImpl::processIndividualCommodity(cea2045::cea2045CommodityResponse* message, int code)
+{
+	const auto status = message->responseCode;
+	const string name = intermediateResponseCodeName(status);
+	string details = commodityCodeName(code);
+	if (auto* record = message->getCommodityData(0))
+	{
+		details += (record->commodityCode & 0x80) ? " measured" : " estimated";
+		if (commodityUsesInstantaneousRate(code))
+			details += " rate=" + commodityValue(record->getInstantaneousRate(), "unsupported");
+		if (code != 8 && code != 9)
+			details += " amount=" + commodityValue(record->getCumulativeAmount(), "unsupported");
+	}
+	cout << "Commodity " << code << " " << details << " (" << name << ")" << endl;
+	LOG(INFO) << "Individual commodity " << code << " " << details << " " << name;
+	logCtaEvent("intermediate_response", "inbound", "get_individual_commodity",
+		status ? "error" : "success", to_string(code), details, "", "device_response",
+		"6", "128", "", "", "", "", to_string(status), name);
+}
+
 void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* message)
 {
 	const unsigned char responseCode = message->responseCode;
@@ -721,9 +760,9 @@ void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* messag
 				  << " - " << commodityCodeName(commodityCode);
 		LOG(INFO) << "           source: "
 				  << (isMeasured ? "Measured" : "Estimated");
-		LOG(INFO) << "  cumulative: " << data->getCumulativeAmount();
+		LOG(INFO) << "  cumulative: " << commodityValue(data->getCumulativeAmount(), "unsupported");
 		if (commodityUsesInstantaneousRate(commodityCode))
-			LOG(INFO) << "   inst rate: " << data->getInstantaneousRate();
+			LOG(INFO) << "   inst rate: " << commodityValue(data->getInstantaneousRate(), "unsupported");
 		else
 			LOG(INFO) << "   inst rate: not used for this commodity code";
 	}
@@ -734,8 +773,8 @@ void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* messag
 
 	if (recorded[0] != nullptr)
 	{
-		out << ",0," << recorded[0]->getCumulativeAmount()
-			<< ',' << recorded[0]->getInstantaneousRate();
+		out << ",0," << commodityValue(recorded[0]->getCumulativeAmount())
+			<< ',' << commodityValue(recorded[0]->getInstantaneousRate());
 	}
 	else
 		out << ",,,";
@@ -747,7 +786,7 @@ void UCMImpl::processCommodityResponse(cea2045::cea2045CommodityResponse* messag
 		const unsigned char commodityCode = storageCodes[index];
 		if (recorded[commodityCode] != nullptr)
 			out << ',' << static_cast<unsigned int>(commodityCode)
-				<< ',' << recorded[commodityCode]->getCumulativeAmount();
+				<< ',' << commodityValue(recorded[commodityCode]->getCumulativeAmount());
 		else
 			out << ",,";
 	}

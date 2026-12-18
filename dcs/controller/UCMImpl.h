@@ -10,6 +10,7 @@
 #define SAMPLE2_SAMPLE2_UCMIMPL_H_
 
 #include <cta2045/processmessage/IUCM.h>
+#include <cta2045/device/message/Message.h>
 
 #include <atomic>
 #include "GridRefresh.h"
@@ -55,6 +56,8 @@ public:
 	virtual void processMaxPayloadResponse(cea2045::MaxPayloadLengthCode maxPayload);
 	virtual void processDeviceInfoResponse(cea2045::cea2045DeviceInfoResponse *message);
 	void processSetCapabilityBitmapResponse(cea2045::cea2045IntermediateResponse *message) override;
+	static string describeCommodityUpdate(const cea2045::CommodityUpdate& update);
+	void processIndividualCommodity(cea2045::cea2045CommodityResponse*, int) override;
 	virtual void processCommodityResponse(cea2045::cea2045CommodityResponse *message);
 	virtual void processSetEnergyPriceResponse(cea2045::cea2045IntermediateResponse *message) {};
 	virtual void processSetTemperatureOffsetResponse(cea2045::cea2045IntermediateResponse *message) {};

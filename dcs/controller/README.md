@@ -29,10 +29,11 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
 - Commodity rows are paired with the operational-state response from the same
   periodic polling cycle. Standalone state queries, including the final
   shutdown query, remain in `cta_events.csv` and do not create partial
-  commodity rows. New commodity logs include a header and three uniquely named
-  commodity groups containing code, cumulative Wh, and instantaneous W. Blank
-  columns visually separate the groups; the redundant Estimated/Measured text
-  is omitted.
+  commodity rows. The primary CSV contains electricity consumption (0)
+  and regular and Advanced Load Up storage (6, 7, 10, 11). Rated levels
+  (8 and 9) stay out of this file. Blank measurements indicate an absent
+  commodity or an unsupported field (all six bytes set to FF). A measured
+  zero stays numeric. Use the serial frames to inspect the original bytes.
 - `schedule.csv` is the live command schedule. Rows use
   `time,command,argument,event_id,value,units`. Basic DR commands use the
   one-byte `argument`. Advanced Load Up uses `argument` as its duration in
@@ -139,6 +140,36 @@ reply that passed link checks can receive a Link ACK and still complete the
 request as `invalid_response`. A valid Commodity Read error reply retains
 its application status in `cta_events.csv`. Only successful replies with
 complete commodity records contribute measurements to the commodity CSV.
+
+### Get Commodity Subscription (CTA-2045-B section 11.3.2)
+
+After payload negotiation, press uppercase `H` to send `06 01`. This reads
+supported commodity types and the fastest update interval for each type.
+It does not list active subscriptions, start reporting or change polling.
+An interval of zero means less than one second. 65535 means unknown or
+unpredictable. Values need not change on every update.
+
+The console and controller log show each result. In `cta_events.csv`, filter
+on `get_commodity_subscription` and look for `commodity_update_frequency`
+rows. The argument is the commodity code. Details include the source and
+interval. No measurement row is written. The last successful list is kept
+until the controller session ends. A failed refresh leaves it intact.
+If a code was absent from that list, `J` warns and still sends the request.
+
+### Get Commodity Read (CTA-2045-B section 11.3.1)
+
+Use `C` to request all commodities. Automatic polling continues every 60 seconds.
+Use `J` for a diagnostic read and enter a decimal code from 0 through 11.
+Choose a code known to be supported when possible. The three-byte request
+requires a negotiated payload limit of at least three bytes. The console,
+controller log and `get_individual_commodity` events report the result without
+starting or closing a primary CSV row.
+
+A successful individual reply must contain exactly one matching record.
+The high bit describes measured or estimated data and is excluded from code
+matching. A status-only success cannot complete a GET. Application errors
+produce no measurements. A delayed reply with the same code and record
+shape as the current request cannot be distinguished on the wire.
 
 The serial receive path keeps partial frames across reads and processes
 multiple frames received together. A bad checksum rejects that frame while

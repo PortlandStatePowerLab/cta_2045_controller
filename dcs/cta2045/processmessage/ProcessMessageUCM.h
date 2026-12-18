@@ -132,6 +132,14 @@ public:
 		m_ucm->processReboot(type, false, true);
 	}
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
+	void processMatchedCommodity(cea2045MessageHeader* frame, int requested) override
+	{
+		auto* reply = reinterpret_cast<cea2045CommodityResponse*>(frame);
+		if (requested < 0)
+			m_ucm->processCommodityResponse(reply);
+		else
+			m_ucm->processIndividualCommodity(reply, requested);
+	}
 	void processTemperatureGetStatus(const unsigned char* payload) override
 	{
 		if (payload[1] == 0x82)

@@ -159,6 +159,18 @@ void Message::setActivationResponse(const ActivationReply& reply)
 	m_promise.set_value(result);
 }
 
+void Message::setCommodityUpdates(const unsigned char* payload, unsigned length)
+{
+	ResponseCodes result{};
+	result.responesCode = ResponseCode::OK;
+	result.nak = LinkLayerNakCode::NONE;
+	result.hasIntermediateResponseCode = true;
+	for (unsigned i = 3; i + 2 < length; i += 3)
+		result.commodityUpdates.push_back({payload[i],
+			static_cast<unsigned short>((payload[i + 1] << 8) | payload[i + 2])});
+	m_promise.set_value(result);
+}
+
 void Message::setTierResponse(const TierValues& tier)
 {
 	ResponseCodes result{};

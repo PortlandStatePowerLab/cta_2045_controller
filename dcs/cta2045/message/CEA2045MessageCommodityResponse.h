@@ -110,8 +110,7 @@
 
 namespace cea2045 {
 
-// TODO: verify that this is the longest possible commodity response message
-#define CEA2045_MAX_COMMODITY_RESPONSE_LENGTH 101
+constexpr int64_t commodityUnavailable = 0xFFFFFFFFFFFFLL;
 
 struct cea2045CommodityData
 {
@@ -149,20 +148,18 @@ struct cea2045CommodityResponse
 	unsigned char opCode2;
 	unsigned char responseCode;
 
-	cea2045CommodityData commodityData[7];
-
-	unsigned short checksum;
-
+	// Receive-only prefix. Records and checksum follow in the validated frame.
 	MACRO_LENGTH
-	MACRO_CHECKSUM
 
 	static constexpr unsigned int responseHeaderBytes = 3;
 
 	bool hasValidPayload()
 	{
 		const auto length = getLength();
-		return length >= responseHeaderBytes
-			&& (responseCode != 0 || (length - responseHeaderBytes) % sizeof(cea2045CommodityData) == 0);
+		if (length == responseHeaderBytes)
+			return responseCode != 0;
+		return length > responseHeaderBytes
+			&& (length - responseHeaderBytes) % sizeof(cea2045CommodityData) == 0;
 	}
 
 	unsigned short getCommodityDataCount()

@@ -140,7 +140,9 @@ public:
 	virtual std::future<ResponseCodes> intermediateGetDeviceInformation() = 0;
 	virtual std::future<ResponseCodes> intermediateSetUtcTime(
 		std::uint32_t seconds, std::int8_t zone, std::uint8_t dst) = 0;
+	virtual std::future<ResponseCodes> intermediateGetCommoditySubscription() = 0;
 	virtual std::future<ResponseCodes> intermediateGetCommodity() = 0;
+	virtual std::future<ResponseCodes> intermediateGetCommodity(unsigned char code) = 0;
 	virtual std::future<ResponseCodes> intermediateGetTemperatureOffset() = 0;
 	virtual std::future<ResponseCodes> intermediateGetTemperatureOffset(unsigned char basicDrCode) = 0;
 	virtual std::future<ResponseCodes> intermediateGetSetPoint() = 0;

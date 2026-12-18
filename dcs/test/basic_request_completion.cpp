@@ -304,6 +304,122 @@ public:
     int records = 0;
 };
 
+static void checkCommodityDiscovery()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl transport(&port);
+    UCMImpl receiver;
+    ProcessMessageUCM processor(&receiver);
+    CEA2045DeviceUCM device(&transport, &processor);
+    const auto discover = [&](std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& payload : replies)
+        {
+            const auto frame = makeFrame(8, 2, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        auto result = device.intermediateGetCommoditySubscription();
+        device.processNextRequest();
+        assert(port.sent.at(0) == makeFrame(8, 2, {6, 1}));
+        return result.get();
+    };
+    auto blocked = device.intermediateGetCommoditySubscription();
+    device.processNextRequest();
+    assert(blocked.get().responesCode == ResponseCode::PAYLOAD_NOT_NEGOTIATED);
+    assert(port.sent.empty());
+    negotiatePayload(device, port);
+    auto reply = discover({{6, 129, 0, 7, 0, 60}});
+    assert(reply.responesCode == ResponseCode::OK && reply.commodityUpdates.size() == 1);
+    assert(reply.commodityUpdates[0].seconds == 60);
+    Bytes late{6, 128, 0, 7};
+    late.resize(16, 0);
+    reply = discover({late, {6, 129, 0}, {6, 129, 0, 128, 0, 0, 7, 1, 44, 11, 255, 255}});
+    assert(reply.hasIntermediateResponseCode && !reply.intermediateResponseCode);
+    const auto& updates = reply.commodityUpdates;
+    assert(updates.size() == 3 && updates[0].measured() && updates[0].code() == 0);
+    assert(!updates[1].measured() && updates[1].seconds == 300);
+    assert(UCMImpl::describeCommodityUpdate(updates[0]).find("<1 s") != std::string::npos);
+    assert(UCMImpl::describeCommodityUpdate(updates[1]).find("300 s") != std::string::npos);
+    assert(UCMImpl::describeCommodityUpdate(updates[2]).find("unknown") != std::string::npos);
+    for (const Bytes& payload : std::vector<Bytes>{{6,129}, {6,129,0}, {6,129,0,7,1}, {6,129,0,7,0,60,8}})
+    {
+        auto invalid = discover({payload});
+        assert(invalid.responesCode == ResponseCode::INVALID_RESPONSE && invalid.commodityUpdates.empty());
+    }
+    auto error = discover({{6,129,2}});
+    assert(error.responesCode == ResponseCode::OK && error.intermediateResponseCode == 2);
+    assert(error.commodityUpdates.empty());
+}
+
+static void checkCommodityReads()
+{
+    setenv("CTA_COMMODITY_LOG_PATH", "commodity_reads.csv", 1);
+    setenv("CTA_EVENT_LOG_PATH", "commodity_events.csv", 1);
+    RecordingPort port({}, false);
+    LinkLayerCommImpl transport(&port);
+    UCMImpl receiver;
+    ProcessMessageUCM processor(&receiver);
+    CEA2045DeviceUCM device(&transport, &processor);
+    negotiatePayload(device, port);
+    const auto exchange = [&](int code, std::initializer_list<Bytes> replies) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        for (const auto& payload : replies)
+        {
+            auto frame = makeFrame(8, 2, payload);
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        }
+        auto future = code < 0 ? device.intermediateGetCommodity() : device.intermediateGetCommodity(code);
+        device.processNextRequest();
+        Bytes request{6, 0};
+        if (code >= 0) request.push_back(static_cast<unsigned char>(code));
+        assert(port.sent.at(0) == makeFrame(8, 2, request));
+        return future.get();
+    };
+    const auto csv = [] {
+        std::ifstream input("commodity_reads.csv");
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    try { device.intermediateGetCommodity(12); assert(false); }
+    catch (const std::invalid_argument&) {}
+    Bytes measured{6, 128, 0, 135};
+    measured.resize(16, 0);
+    measured.back() = 42;
+    Bytes other = measured;
+    other[3] = 6;
+    assert(exchange(7, {{6, 129, 0, 7, 0, 60}, {6, 128, 0}, other, measured}).responesCode == ResponseCode::OK);
+    Bytes bad{6, 128, 2, 8};
+    bad.resize(16, 255);
+    assert(exchange(8, {bad}).intermediateResponseCode == 2);
+    Bytes multiple = measured;
+    multiple.insert(multiple.end(), other.begin() + 3, other.end());
+    assert(exchange(7, {multiple}).responesCode == ResponseCode::INVALID_RESPONSE);
+    assert(csv().empty());
+    Bytes all{6, 128, 0, 128, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255};
+    for (int code : {1, 2, 3, 4, 5, 8, 6, 7, 10, 11})
+    {
+        all.push_back(code);
+        all.insert(all.end(), 12, 255);
+        if (code == 6) all.back() = 254;
+    }
+    assert(exchange(-1, {{1, 129, 1}, all}).responesCode == ResponseCode::OK);
+    const auto first = csv();
+    assert(first.find(",0,,0,6,281474976710654,7,,10,,11,") != std::string::npos);
+    assert(first.find("281474976710655") == std::string::npos);
+    assert(exchange(7, {measured}).responesCode == ResponseCode::OK);
+    assert(csv() == first);
+    std::ifstream log("commodity_events.csv");
+    const std::string events(std::istreambuf_iterator<char>(log), {});
+    assert(events.find("measured amount=42") != std::string::npos);
+    assert(events.find("get_individual_commodity,error,8,") != std::string::npos);
+    Bytes electricity{6, 128, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0};
+    assert(exchange(-1, {electricity}).responesCode == ResponseCode::OK);
+    assert(csv().find(",0,0,,", first.size()) != std::string::npos);
+    unsetenv("CTA_COMMODITY_LOG_PATH");
+    setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
 static void checkIntermediatePayloads()
 {
     LinkLayerMock link;
@@ -1711,6 +1827,8 @@ int main()
     checkGridRefresh();
     checkPayloadLimits();
     checkIntermediatePayloads();
+    checkCommodityDiscovery();
+    checkCommodityReads();
     checkFrameLog();
     checkPendingEvents();
     checkGridGuidance();

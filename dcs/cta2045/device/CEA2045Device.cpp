@@ -102,6 +102,7 @@
  */
 
 #include "CEA2045Device.h"
+#include "../message/CEA2045MessageCommodityResponse.h"
 #include "../linklayer/SerialFrameLog.h"
 #include "message/RelativePriceGroup.h"
 
@@ -218,6 +219,63 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	const auto startCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::START_CYCLING_RESPONSE);
 	const auto terminateCyclingReply = static_cast<unsigned int>(IntermediateTypeCode::TERMINATE_CYCLING_RESPONSE);
 	const auto requestCode = response->getMessageCode();
+	const bool subscriptionReply = intermediateOpcode ==
+		static_cast<unsigned>(IntermediateTypeCode::COMMODITY_SUBSCRIPTION_RESPONSE);
+	const bool discovering = requestCode == MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST;
+	if (subscriptionReply && discovering)
+	{
+		m_linkLayer->sendLinkLayerAck();
+		// CTA-2045-B 11.3.2.2: status followed by one or more three-byte records.
+		if (length < 3 || length % 3 != 0)
+			response->setResponseCode(ResponseCode::INVALID_RESPONSE);
+		else if (payload[2] != 0)
+			response->setResponseCode(ResponseCode::OK, true, payload[2]);
+		else if (length == 3)
+		{
+			// SET uses the same opcode and returns only a status on success.
+			response->rememberAmbiguousStatus(0);
+			return false;
+		}
+		else
+			response->setCommodityUpdates(payload, length);
+		return true;
+	}
+	if (subscriptionReply || (discovering && messageHeader->isIntermediateMessage()))
+	{
+		processRequest(messageHeader);
+		return false;
+	}
+	const bool commodityReply = intermediateOpcode == static_cast<unsigned>(IntermediateTypeCode::COMMODITY_RESPONSE);
+	if (commodityReply && requestCode == MessageCode::GET_COMMODITY_REQUEST)
+	{
+		m_linkLayer->sendLinkLayerAck();
+		auto* reply = reinterpret_cast<cea2045CommodityResponse*>(messageHeader);
+		auto* request = reinterpret_cast<cea2045MessageHeader*>(response->getBuffer());
+		const int requested = request->getLength() == 3 ? response->getBuffer()[6] : -1;
+		const unsigned singleLength = reply->responseHeaderBytes + sizeof(cea2045CommodityData);
+		if (length == 3 && payload[2] == 0)
+		{
+			// A SET acknowledgment cannot supply the mandatory GET record.
+			response->rememberAmbiguousStatus(0);
+			return false;
+		}
+		if (!reply->hasValidPayload() || (requested >= 0 && length != 3 && length != singleLength))
+		{
+			response->setResponseCode(ResponseCode::INVALID_RESPONSE);
+			return true;
+		}
+		if (requested >= 0 && length == singleLength && (payload[3] & 0x7F) != requested)
+			return false;
+		m_processMessage->processMatchedCommodity(messageHeader, requested);
+		response->setResponseCode(ResponseCode::OK, true, payload[2]);
+		return true;
+	}
+	if (commodityReply || (requestCode == MessageCode::GET_COMMODITY_REQUEST
+			&& messageHeader->isIntermediateMessage()))
+	{
+		processRequest(messageHeader);
+		return false;
+	}
 	const auto preferenceGet = static_cast<unsigned>(IntermediateTypeCode::GET_USER_PREFERENCE_LEVEL_RESPONSE);
 	const auto preferenceSet = static_cast<unsigned>(IntermediateTypeCode::SET_USER_PREFERENCE_LEVEL_RESPONSE);
 	const auto expectedPreference = requestCode == MessageCode::GET_USER_PREFERENCE_LEVEL_REQUEST ? preferenceGet :

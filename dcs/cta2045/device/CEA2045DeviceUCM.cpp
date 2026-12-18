@@ -190,6 +190,20 @@ std::future<ResponseCodes> CEA2045DeviceUCM::intermediateSetUtcTime(
 	return queueRequest(new SetUtcTime(seconds, zone, dst));
 }
 
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetCommodity(unsigned char code)
+{
+	if (code > 11)
+		throw std::invalid_argument("Commodity code must be 0 through 11");
+	return queueRequest(new Intermediate(MessageCode::GET_COMMODITY_REQUEST,
+			COMMODITY_READ, CLEAR_OP_CODE2, code));
+}
+
+std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetCommoditySubscription()
+{
+	return queueRequest(new Intermediate(MessageCode::GET_COMMODITY_SUBSCRIPTION_REQUEST,
+			COMMODITY_READ, 0x01));
+}
+
 std::future<ResponseCodes> CEA2045DeviceUCM::intermediateGetCommodity()
 {
 	return queueRequest(new Intermediate(MessageCode::GET_COMMODITY_REQUEST,
