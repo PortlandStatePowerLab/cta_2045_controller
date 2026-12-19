@@ -19,6 +19,7 @@
 #include "TemperatureReadbacks.h"
 #include "Rediscovery.h"
 #include "ReadRetry.h"
+#include "ScheduleFile.h"
 
 #include <easylogging++.h>
 
@@ -1684,9 +1685,9 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	chrono::steady_clock::time_point nextUtcSync){
     auto& grid = ucm.grid;
-    fstream file;
     time_t now;
-    string header,line,lines;
+    string lastScheduleError;
+    const string pendingPrefix = "# cta-dispatch-pending ";
     const chrono::seconds schedulerInterval(1);
     bool presentTemperatureNotImplemented = false;
     const auto firstPoll = chrono::steady_clock::now();
@@ -1710,16 +1711,16 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	refreshOutsideCommunication();
 	if (scheduleEnabled)
 	{
-	bool scheduleChanged = false;
-	file.clear();
-	file.open("schedule.csv", ofstream::in);
-	if (!file.is_open())
-		cout<<"FAILED TO OPEN SCHEDULE.CSV"<<endl;
-	// prime the buffer -- skip the header
-	getline(file,header);
-    lines = "# time,command,argument,event_id,value,units,efficiency\n";
-	while (getline(file,line))
+	string dispatchId;
+	const char* scheduleStage = "read";
+	try
 	{
+	ScheduleFile schedule;
+	for (size_t index = 1; index < schedule.size() && !stop; ++index)
+	{
+	    string line = schedule.line(index);
+	    const bool interrupted = line.compare(0, pendingPrefix.size(), pendingPrefix) == 0;
+	    if (interrupted) line.erase(0, pendingPrefix.size());
 	    if (line.empty() || line[0] == '#')
 	        continue;
 
@@ -1800,14 +1801,12 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	    {
 	        LOG(ERROR) << "invalid schedule row retained: " << line
 	                   << " (" << error.what() << ")";
-	        lines += line + "\n";
 	        continue;
 	    }
 
 	    if (commandText.size() != 1 || string("aselgcovnN").find(commandText[0]) == string::npos)
 	    {
 	        LOG(ERROR) << "invalid schedule command retained: " << line;
-	        lines += line + "\n";
 	        continue;
 	    }
 	    char cmd = commandText[0];
@@ -1820,7 +1819,6 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	            || (!efficiencyText.empty() && advancedEfficiency > 10))
 	        {
 	            LOG(ERROR) << "invalid advanced load-up arguments retained: " << line;
-	            lines += line + "\n";
 	            continue;
 	        }
 	    }
@@ -1830,17 +1828,29 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	    )
 	    {
 	        LOG(ERROR) << "invalid Basic DR arguments retained: " << line;
-	        lines += line + "\n";
 	        continue;
 	    }
 
-		// grab time
+		dispatchId = eventId;
+		if (interrupted)
+		{
+		    scheduleStage = "recover";
+		    schedule.replace(index, "");
+		    logCtaEvent("schedule_interrupted", "internal", scheduledCommandName(cmd),
+		        "dispatch_unconfirmed", argumentText, "automatic_replay=disabled",
+		        eventId, "schedule", scheduledCommandOpcode1(cmd));
+		    LOG(WARNING) << "Skipping previously claimed schedule row: " << line;
+		    continue;
+		}
 		time(&now);
 		refreshOutsideCommunication();
 		if (!stop && now >= t)
 		{
-		    // passed & should act on it
-		    scheduleChanged = true;
+		    // Persist the claim before dispatch. A restart must never guess
+		    // whether an interrupted transaction reached the heater.
+		    scheduleStage = "claim";
+		    schedule.replace(index, pendingPrefix + line + "\n");
+		    string followUp;
 		    cout<<t<<','<<cmd<<','<<argumentText<<" (DISPATCHING)\n";
 		    try
 		    {
@@ -1848,9 +1858,8 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 		    if (pendingNotice)
 		    {
 		        sendPendingEvent(*dev, cmd, argumentText, notice, eventId, "schedule");
-		        continue;
 		    }
-		    const bool shouldScheduleReadback = perform_command(grid, temperatures,
+		    else if (perform_command(grid, temperatures,
 		        cmd,
 		        static_cast<unsigned int>(argumentValue),
 		        static_cast<unsigned int>(advancedValue),
@@ -1858,13 +1867,12 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 		        !efficiencyText.empty(),
 		        static_cast<unsigned int>(advancedEfficiency),
 		        eventId,
-		        dev);
-		    if (shouldScheduleReadback)
+		        dev))
 		    {
 		        const unsigned int readbackDelaySeconds = 10;
 		        time_t readbackTime;
 		        time(&readbackTime);
-		        lines += to_string(readbackTime + readbackDelaySeconds)
+		        followUp = to_string(readbackTime + readbackDelaySeconds)
 		            + ",v," + to_string(readbackDelaySeconds) + ","
 		            + eventId + ",,,\n";
 		    }
@@ -1883,29 +1891,21 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 		            scheduledCommandOpcode1(cmd),
 		            tolower(cmd) == 'a' ? "" : argumentText);
 		    }
-		}
-		else
-		{
-		    // did not pass, leave it be for the future
-		    lines += to_string(t) + ',' + cmd + ',' + argumentText + ','
-		        + eventId + ',' + valueText + ',' + unitsText + ','
-		        + efficiencyText + "\n";
+		    scheduleStage = followUp.empty() ? "complete" : "save_readback";
+		    schedule.replace(index, followUp);
 		}
 	}
-	file.close();
-	if (scheduleChanged)
+	lastScheduleError.clear();
+	}
+	catch (const exception& error)
 	{
-	    file.clear();
-	    file.open("schedule.csv",ofstream::out);
-	    if (!file.is_open())
+	    const string details = string("stage=") + scheduleStage + " " + error.what();
+	    if (lastScheduleError != details)
 	    {
-	        cout<<"FAILED TO OPEN SCHEDULE.CSV FOR UPDATE"<<endl;
-	    }
-	    else
-	    {
-	        // Remove commands that were dispatched while retaining future rows.
-	        file << lines;
-	        file.close();
+	        lastScheduleError = details;
+	        LOG(ERROR) << "Schedule processing paused: " << lastScheduleError;
+	        logCtaEvent("schedule_error", "internal", "schedule", "error", "",
+	            lastScheduleError, dispatchId, "schedule");
 		}
 	}
 	}

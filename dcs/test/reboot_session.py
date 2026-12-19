@@ -81,6 +81,7 @@ def exercise_discovery(proc, port, late):
     online = not late
     offline = []
     seen = []
+    advanced = []
     deadline = time.monotonic() + 45
     while proc.poll() is None:
         assert time.monotonic() < deadline, seen
@@ -121,7 +122,12 @@ def exercise_discovery(proc, port, late):
                 assert payload == bytes([24, 0])
                 reply = packet(3, bytes([25, 5]))
             elif kind == 2 and payload:
-                if payload[:2] == bytes([6, 0]):
+                if payload[:2] == bytes([12, 0]):
+                    advanced.append("GET" if len(payload) == 2 else "SET")
+                    assert advanced in (["SET"], ["SET", "GET"]), advanced
+                    reply = packet(2, bytes([12, 128, 0]) if len(payload) > 2 else
+                                   bytes([12, 128, 0, 0, 10, 0, 20, 0]))
+                elif payload[:2] == bytes([6, 0]):
                     reply = packet(2, bytes([6, 128, 0, 0]) + bytes(12))
                     # A repeated reply must not publish another CSV row.
                     reply += reply
@@ -136,7 +142,8 @@ def exercise_discovery(proc, port, late):
                     reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
             os.write(port, bytes([6, 0]) + reply)
             if (late and (2, bytes([3, 3])) in seen and (2, bytes([2, 0])) in seen) or (
-                not late and seen.count((1, bytes([18, 0]))) == 2 and seen.count((2, bytes([3, 4]))) == 2
+                not late and advanced == ["SET", "GET"] and seen.count((1, bytes([18, 0]))) == 2
+                and seen.count((2, bytes([3, 4]))) == 2
             ):
                 proc.stdin.write(b"q\n")
                 proc.stdin.flush()
@@ -296,6 +303,79 @@ def check_uncertain_wake(work, port, env):
     print("PASS: Wake withheld stale Shed and preserved connection and UTC refresh")
 
 
+def check_schedule_recovery(work, port, env):
+    schedule = work / "schedule.csv"
+    blocked = work / "block-schedule"
+    header = b"# time,command,argument,event_id,value,units,efficiency\r\n"
+    retained = b"# keep this comment\r\nbad,row\r\n4102444800,s,4,future,,,\r\n"
+    original = header + b"1,s,1,first,,,\r\n1,s,2\r\n1,s,3,last,,,\r\n" + retained
+    schedule.write_bytes(original)
+    blocked.touch()
+    path = work / "dispatch.csv"
+    seen = []
+    for run in range(2):
+        serial = bytearray()
+        deadline = time.monotonic() + 30
+        with (work / "dispatch.log").open("ab") as log, subprocess.Popen(
+                [work / "controller", "--schedule", "--outside-comm=manual", "--simple-time-sync=manual"],
+                cwd=work, env=dict(env, CTA_EVENT_LOG_PATH=str(path)), stdin=subprocess.PIPE,
+                stdout=log, stderr=subprocess.STDOUT) as proc:
+            try:
+                while proc.poll() is None:
+                    assert time.monotonic() < deadline, (run, seen, schedule.read_bytes())
+                    if run and blocked.exists() and path.read_text().count(",schedule_error,") >= 2:
+                        assert b"# cta-dispatch-pending 1,s,2\n" in schedule.read_bytes()
+                        blocked.unlink()
+                    if not select.select([port], [], [], 0.1)[0]:
+                        continue
+                    serial.extend(os.read(port, 4096))
+                    while len(serial) >= 2:
+                        if serial[0] in (6, 21):
+                            del serial[:2]
+                            continue
+                        if len(serial) < 4:
+                            break
+                        size = 6 + int.from_bytes(serial[2:4], "big")
+                        if len(serial) < size:
+                            break
+                        kind, payload = serial[1], bytes(serial[4:size-2])
+                        del serial[:size]
+                        if kind != 1:
+                            os.write(port, bytes([21, 6]))
+                        elif payload[0] == 18:
+                            if not run:
+                                assert not seen and schedule.read_bytes() == original
+                                assert ",schedule_error," in path.read_text()
+                                blocked.unlink()
+                            os.write(port, bytes([6, 0]) + basic(19, 1))
+                        else:
+                            assert payload[0] == 1
+                            seen.append(payload[1])
+                            assert seen == list(range(1, len(seen) + 1)), seen
+                            if not run:
+                                assert b"# cta-dispatch-pending 1,s,1,first" in schedule.read_bytes()
+                                proc.kill()  # Simulate interruption before the ACK.
+                                proc.wait()
+                                break
+                            if payload[1] == 2:
+                                blocked.touch()  # Fail cleanup after a legacy row was sent.
+                            os.write(port, bytes([6, 0]) + basic(3, 1))
+                            if payload[1] == 3:
+                                proc.stdin.write(b"q\n")
+                                proc.stdin.flush()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        if run:
+            assert proc.returncode == 0
+    assert seen == [1, 2, 3] and schedule.read_bytes() == header + retained
+    with path.open(newline="") as source:
+        skipped = [r["event_id"] for r in csv.DictReader(source) if r["event"] == "schedule_interrupted"]
+    assert skipped == ["first", ""], skipped
+    assert not list(work.glob(".schedule.csv.*"))
+    print("PASS: schedule write failures, interrupted dispatch, legacy rows and future events")
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     master, slave = os.openpty()
@@ -307,11 +387,27 @@ def main():
         main_cpp = work / "main.cpp"
         main_cpp.write_text(source.replace("/dev/ttyUSB0", os.ttyname(slave)))
         files = list((root / "cta2045").rglob("*.cpp"))
+        # Fault injection is linked only into the private pseudo-terminal test.
+        fault = work / "schedule_fault.cpp"
+        fault.write_text("""
+#include <cerrno>
+#include <cstring>
+#include <unistd.h>
+extern "C" int __real_rename(const char*, const char*);
+extern "C" int __wrap_rename(const char* from, const char* to) {
+    if (!std::strcmp(to, "schedule.csv") && access("block-schedule", F_OK) == 0) {
+        errno = ENOSPC;
+        return -1;
+    }
+    return __real_rename(from, to);
+}
+""")
         files.extend(p for p in (root / "controller").glob("*.cpp") if p.name != "main.cpp")
         subprocess.run(["g++", "-std=c++11", "-pthread", "-Wno-deprecated-declarations",
                         "-I", root, "-I", root / "third_party", "-I", root / "controller",
-                        main_cpp, *files, "-o", work / "controller"], cwd=work, check=True)
+                        main_cpp, *files, fault, "-Wl,--wrap=rename", "-o", work / "controller"], cwd=work, check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CTA_")}
+        check_schedule_recovery(work, master, env)
         check_scheduled_outcomes(work, master, env)
         check_uncertain_wake(work, master, env)
         env["CTA_EVENT_LOG_PATH"] = str(work / "events.csv")
@@ -328,7 +424,7 @@ def main():
         assert (work / "events.csv").read_text().count(",communication_summary,") == 3
         schedule = work / "schedule.csv"
         original = "time,command,argument,event_id,value,units,efficiency\n4102444800,s,1,future,,,\n"
-        schedule.write_text(original)
+        schedule.write_text(original + "1,a,10,advanced1,20,0,\n")
         for late in (False, True):
             env["CTA_COMMODITY_LOG_PATH"] = str(work / "measurements.csv")
             path = work / ("late.csv" if late else "information.csv")
@@ -344,6 +440,9 @@ def main():
             assert schedule.read_text() == original
             if not late:
                 events = path.read_text()
+                assert events.count(",advanced1,command_completed,outbound,advanced_load_up,ok,") == 1
+                assert events.count(",advanced1,verification_completed,outbound,get_advanced_load_up,ok,") == 1
+                print("PASS: Advanced Load Up SET replaced by its same-ID delayed GET")
                 assert events.count(",discovery_retry,internal,device_information,") == 1
                 for command in ("get_commodity", "get_present_temperature", "query_operational_state"):
                     assert events.count(",poll_retry,internal," + command + ",") == 1

@@ -165,6 +165,17 @@ execution assessment, NAK reason and original event ID, see
 [Scheduled command outcomes](controller/README.md#scheduled-command-outcomes).
 The CSV header and protocol result codes are unchanged.
 
+### Schedule interruption recovery
+
+With `--schedule`, the controller marks one due row in the live
+`schedule.csv` as pending and durably replaces the file before dispatch.
+If interrupted, the next pass skips that marked row. This favors at-most-once
+dispatch for each row of the same live file. A crash between saving the marker
+and sending the frame can leave an unsent command. Check the
+[recovery events](controller/README.md#schedule-interruption-recovery)
+before deciding whether further action is needed. Restoring an original
+schedule or starting a newly compiled run creates new dispatchable rows.
+
 ### Startup discovery retries
 
 The controller applies the randomized retry recommendation in §6.1.5.2

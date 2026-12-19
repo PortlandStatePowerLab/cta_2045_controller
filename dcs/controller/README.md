@@ -45,6 +45,37 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
   optional for compatibility with older schedules.
 - `create_schedule.sh` creates a new schedule and archives the original entries.
 
+## Schedule interruption recovery
+
+Use a regular `schedule.csv` with a header in a writable controller
+directory. The Linux controller locks the directory during a schedule pass
+and checks the file identity, size and modification time before replacing
+it. Generate the schedule before starting the controller. External writers
+that ignore the lock can still race with a replacement.
+
+For each due row the controller writes a temporary file in the same directory,
+syncs it, renames it over the live schedule and syncs the directory. A
+`# cta-dispatch-pending ` comment temporarily replaces the row before the
+serial request. After dispatch the controller removes the marker or replaces
+it with the scheduled Advanced Load Up GET. The GET keeps the SET event ID.
+Rows without IDs have the same protection. Separate rows remain separate
+even when their text or IDs match. Other rows and comments retain their bytes.
+
+Check `cta_events.csv` for these events after an interruption.
+
+- `schedule_error` records the stage and error. A read or claim failure
+  stops the current pass before sending that row. The service loop checks
+  again on later passes. A row still present without a marker can run late.
+  A failure during `complete` or `save_readback` occurs after dispatch.
+  The delayed GET may be missing if saving the readback failed.
+- `schedule_interrupted` means a pending marker survived. The controller
+  removes it without sending that row. Compare the event ID, command
+  outcome, serial trace and heater observations. The marker alone cannot
+  establish whether transmission or execution occurred.
+
+The original schedule archives remain unchanged. Loading an archive into
+the live schedule makes its rows eligible again.
+
 ## Scheduled command outcomes
 
 `DISPATCHING` in the console log means a schedule row is due. Follow its
