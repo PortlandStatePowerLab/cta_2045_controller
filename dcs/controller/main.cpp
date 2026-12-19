@@ -197,14 +197,15 @@ static void finishPoll(PeriodicRead& poll, const ResponseCodes& result)
 }
 
 template<class Request>
-static void servicePoll(PeriodicRead& poll, UCMImpl& ucm, Request request)
+// True when a serial attempt ran, including an attempt deferred for retry.
+static bool servicePoll(PeriodicRead& poll, UCMImpl& ucm, Request request)
 {
     using Clock = PeriodicRead::Clock;
     const auto now = Clock::now();
     if (poll.pending() && (ucm.stopService || ucm.grid.paused() ||
             poll.generation != ucm.resetGeneration() || now >= poll.next))
         finishPoll(poll, poll.failure);
-    if (ucm.stopService || ucm.grid.paused() || !poll.due(now)) return;
+    if (ucm.stopService || ucm.grid.paused() || !poll.due(now)) return false;
     poll.begin(now, ucm.resetGeneration());
     if (poll.attempt == 1)
         logCtaEvent("query_sent", "outbound", poll.command, "pending",
@@ -222,7 +223,7 @@ static void servicePoll(PeriodicRead& poll, UCMImpl& ucm, Request request)
                     to_string(poll.attempt + 1), "delay_ms=" + to_string(delay.count()), "", "periodic",
                     poll.opcode1, poll.opcode2, result.responesCode == ResponseCode::NAK
                         ? to_string(static_cast<int>(result.nak)) : "");
-                return;
+                return true;
             }
         }
         finishPoll(poll, result);
@@ -233,6 +234,7 @@ static void servicePoll(PeriodicRead& poll, UCMImpl& ucm, Request request)
         logCtaEvent("query_exception", "outbound", poll.command, "error",
             "", error.what(), "", "periodic", poll.opcode1, poll.opcode2);
     }
+    return true;
 }
 
 static void reportOutsideCommunication(
@@ -1685,7 +1687,7 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	bool scheduleEnabled, bool automaticOutsideComm, const std::atomic<bool>& stop,
 	chrono::steady_clock::time_point nextUtcSync){
     auto& grid = ucm.grid;
-    time_t now;
+    time_t lastScheduleScan = 0;
     string lastScheduleError;
     const string pendingPrefix = "# cta-dispatch-pending ";
     const chrono::seconds schedulerInterval(1);
@@ -1705,12 +1707,9 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
                 "outside_communication_heartbeat");
         }
     };
-    while (!stop)
-    {
-	if (!grid.paused()) serviceSimpleTimeSync(*dev, simpleSync);
-	refreshOutsideCommunication();
-	if (scheduleEnabled)
-	{
+    auto serviceSchedule = [&] {
+	if (!scheduleEnabled || stop) return;
+	lastScheduleScan = time(nullptr);
 	string dispatchId;
 	const char* scheduleStage = "read";
 	try
@@ -1842,9 +1841,8 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 		    LOG(WARNING) << "Skipping previously claimed schedule row: " << line;
 		    continue;
 		}
-		time(&now);
 		refreshOutsideCommunication();
-		if (!stop && now >= t)
+		if (!stop && time(nullptr) >= t)
 		{
 		    // Persist the claim before dispatch. A restart must never guess
 		    // whether an interrupted transaction reached the heater.
@@ -1908,23 +1906,33 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
 	            lastScheduleError, dispatchId, "schedule");
 		}
 	}
-	}
-	// ------------------------------ end of scheduler ----------------------
+    };
+    while (!stop)
+    {
+	if (!grid.paused()) serviceSimpleTimeSync(*dev, simpleSync);
+	refreshOutsideCommunication();
+	serviceSchedule();
 	if (!stop && !grid.paused()) temperatures.runDue(*dev);
 	if (!stop && !grid.paused() && chrono::steady_clock::now() >= nextUtcSync)
 		nextUtcSync = syncUtcTime(*dev, "periodic");
 
-        servicePoll(commodity, ucm, [&] { return dev->intermediateGetCommodity().get(); });
-        if (!presentTemperatureNotImplemented)
+        // Schedule rows use whole wall-clock seconds. Never interrupt an
+        // exchange, but check for due commands before starting another poll.
+        if (scheduleEnabled && time(nullptr) != lastScheduleScan) serviceSchedule();
+        if (servicePoll(commodity, ucm, [&] { return dev->intermediateGetCommodity().get(); }))
+            serviceSchedule();
+        if (!presentTemperatureNotImplemented &&
             servicePoll(temperature, ucm, [&] {
                 auto result = dev->intermediateGetPresentTemperature().get();
                 presentTemperatureNotImplemented = result.responesCode == ResponseCode::OK &&
                     result.hasIntermediateResponseCode && result.intermediateResponseCode == 0x01;
                 return result;
-            });
+            }))
+            serviceSchedule();
         // A state reply closes the commodity CSV row. Keep that order on retry.
-        if (!commodity.pending() || state.pending())
-            servicePoll(state, ucm, [&] { return dev->basicQueryOperationalState().get(); });
+        if ((!commodity.pending() || state.pending()) &&
+            servicePoll(state, ucm, [&] { return dev->basicQueryOperationalState().get(); }))
+            serviceSchedule();
         if (!stop && !grid.paused() && rediscovery.poll(*dev, ucm.recoveryGeneration()))
         {
             presentTemperatureNotImplemented = false;
@@ -1932,6 +1940,7 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
             nextUtcSync = chrono::steady_clock::now();
             if (automaticOutsideComm) nextOutsideComm = chrono::steady_clock::now();
         }
+        if (scheduleEnabled && time(nullptr) != lastScheduleScan) serviceSchedule();
         auto wake = chrono::steady_clock::now() + schedulerInterval;
         for (auto* poll : {&commodity, &temperature, &state})
             if (poll->pending()) wake = min(wake, poll->retryAt);

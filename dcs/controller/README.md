@@ -260,6 +260,14 @@ delay. The poll has one `query_sent` and one final completion or exception.
 Python therefore sees a failed state query only after the poll ends.
 Individual link failures remain visible in communication health reporting.
 
+With `--schedule`, the service loop checks for due rows after each Commodity
+Read, Present Temperature or Operational State attempt, including failed
+attempts. It also rechecks before polling and before sleeping if the wall
+clock has crossed a schedule second since the last scan. These checks use
+the existing claim and completion records. They never interrupt an active
+exchange. An exchange already in progress can delay transmission past
+the scheduled timestamp.
+
 When commodity and state polls coincide, the state query waits for the
 commodity attempts to finish so it can close the measurement row. This
 can delay a state reading. A retry does not move the next regular deadline.

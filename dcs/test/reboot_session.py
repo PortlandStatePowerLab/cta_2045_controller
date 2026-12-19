@@ -75,7 +75,7 @@ def exercise(proc, port):
     assert proc.returncode == 0 and inbound_ack and outbound and prompts == 3, console[-500:]
 
 
-def exercise_discovery(proc, port, late):
+def exercise_discovery(proc, port, late, schedule):
     """Simulate a late SGD or one corrupted startup Device Information request."""
     serial = bytearray()
     online = not late
@@ -110,12 +110,19 @@ def exercise_discovery(proc, port, late):
             seen.append((kind, payload[:2]))
             if not late and seen.count(seen[-1]) == 1:
                 if seen[-1] == (2, bytes([6, 0])):
+                    # Make Shed due during the first Commodity Read. Even a
+                    # missing ACK must yield to it before the temperature poll.
+                    with schedule.open("a") as rows:
+                        rows.write("1,s,0,between_polls,,,\n")
                     continue  # Lost ACK, no measurement yet.
                 if seen[-1] in [(2, bytes([3, 4])), (1, bytes([18, 0]))]:
                     os.write(port, bytes([21, 3]))
                     continue
             reply = b""
-            if kind == 1:
+            if kind == 1 and payload == bytes([1, 0]) and not late:
+                assert seen[-2] == (2, bytes([6, 0])), seen
+                reply = basic(3, 1)
+            elif kind == 1:
                 assert payload[0] == 18, seen
                 reply = basic(19, 1)
             elif kind == 3 and payload:
@@ -148,6 +155,10 @@ def exercise_discovery(proc, port, late):
                 proc.stdin.write(b"q\n")
                 proc.stdin.flush()
     assert proc.returncode == 0
+    if not late:
+        first_poll = seen.index((2, bytes([6, 0])))
+        assert seen[first_poll + 1] == (1, bytes([1, 0])), seen
+        assert seen.count((1, bytes([1, 0]))) == 1
     if late:
         assert offline == ([(3, b"")] * 4 + [(3, bytes([24, 0]))] * 4 +
                            [(2, b"")] * 4), offline
@@ -441,13 +452,15 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
                                    "--simple-time-sync=manual"], cwd=work, env=env, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
                 try:
-                    exercise_discovery(proc, master, late)
+                    exercise_discovery(proc, master, late, schedule)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
             assert schedule.read_text() == original
             if not late:
                 events = path.read_text()
+                assert events.count(",between_polls,command_completed,outbound,shed,ok,") == 1
+                print("PASS: due Shed dispatched once between periodic poll attempts")
                 assert events.count(",advanced1,command_completed,outbound,advanced_load_up,ok,") == 1
                 assert events.count(",advanced1,verification_completed,outbound,get_advanced_load_up,ok,") == 1
                 print("PASS: Advanced Load Up SET replaced by its same-ID delayed GET")

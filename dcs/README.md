@@ -198,7 +198,9 @@ Only the periodic all-commodity, present-temperature and operational-state
 reads use the same four-attempt cap and randomized Link retry rules.
 Application timeouts, Application NAKs, malformed replies and write failures
 end the poll. Interactive reads and event-driven readbacks are unchanged.
-The service loop checks the schedule before retrying. Each poll keeps its
+The service loop checks the schedule after each periodic attempt, including
+one that defers a retry. A command that becomes due during a poll can run
+before the next poll starts. Each poll keeps its
 original 60 or 30 second cadence. A retry never carries into the next poll.
 Actual send times depend on serial traffic and service-loop availability.
 
