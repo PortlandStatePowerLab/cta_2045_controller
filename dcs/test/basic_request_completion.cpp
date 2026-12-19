@@ -5,8 +5,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <sstream>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -448,6 +450,40 @@ static void checkSilenceReset()
     unsetenv("CTA_COMMODITY_LOG_PATH");
     unsetenv("CTA_DEVICE_INFO_LOG_PATH");
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+}
+
+static void checkReceiverShutdown()
+{
+    using namespace std::chrono;
+    struct WaitingPort : RecordingPort {
+        WaitingPort() : RecordingPort({}, false) {}
+        CEA2045DeviceUCM* device = nullptr;
+        std::promise<void> reading;
+        int recv(unsigned char*, int, int) override {
+            // Keep the worker inside its first read until shutdown is visible.
+            const auto deadline = steady_clock::now() + seconds(5);
+            reading.set_value();
+            while (!device->shuttingDown()) {
+                assert(steady_clock::now() < deadline);
+                std::this_thread::yield();
+            }
+            return 0;
+        }
+    } port;
+    LinkLayerCommImpl transport(&port);
+    ProcessMessageMock processor;
+    CEA2045DeviceUCM device(&transport, &processor);
+    port.device = &device;
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        port.reading = std::promise<void>();
+        auto reading = port.reading.get_future();
+        assert(device.start());
+        assert(reading.wait_for(seconds(5)) == std::future_status::ready);
+        assert(!device.shuttingDown());
+        device.shutDown();
+        assert(device.shuttingDown());
+        device.shutDown();
+    }
 }
 
 static void checkSerialRecovery()
@@ -2674,6 +2710,7 @@ int main()
     checkCommunicationHealth();
     checkSilenceReset();
     checkDefaultBaud();
+    checkReceiverShutdown();
     checkSerialRecovery();
     checkRediscovery();
     checkCommodityDiscovery();

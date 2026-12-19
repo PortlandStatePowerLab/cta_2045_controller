@@ -105,6 +105,7 @@
 #define CEA2045DEVICE_H_
 
 
+#include <atomic>
 #include <memory>
 #include <future>
 #include <thread>
@@ -135,7 +136,8 @@ private:
 
 	MessageHandler m_requestHandler;
 
-	bool m_shutdown;
+	// The session owner requests shutdown while the receiver checks this flag.
+	std::atomic<bool> m_shutdown;
 	bool m_isRunning;
 	enum class Support { Unknown, Supported, Unsupported };
 	Support m_dataLinkSupport = Support::Unknown;

@@ -910,7 +910,7 @@ bool CEA2045Device::start()
 
 	m_isRunning = true;
 
-	m_shutdown = false;
+	m_shutdown.store(false);
 
 	resetNegotiation();
 	m_discardUntilIdle = false;
@@ -925,7 +925,7 @@ void CEA2045Device::shutDown()
 {
 	if (m_recvThread != NULL)
 	{
-		m_shutdown = true;
+		m_shutdown.store(true);
 
 		m_recvThread->join();
 		delete (m_recvThread);
@@ -940,7 +940,7 @@ void CEA2045Device::shutDown()
 
 bool CEA2045Device::shuttingDown()
 {
-	return m_shutdown;
+	return m_shutdown.load();
 }
 
 //======================================================================================

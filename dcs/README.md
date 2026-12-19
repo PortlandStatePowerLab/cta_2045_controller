@@ -382,6 +382,11 @@ attempt if it misses the normal startup retries.
 Run `python3 test/reboot_session.py` on Linux to exercise both directions
 on a private pseudo-terminal. The test builds in a temporary directory.
 
+The device API uses an atomic stop flag for the receive thread. The session
+owner calls `shutDown()` and waits for it to return before restarting or
+destroying the device. A subsequent `start()` clears the flag before creating
+the next receiver. Keep lifecycle calls on one owner thread.
+
 ### Sleep and Wake / Refresh
 
 The SGD sends Basic DR `14 00` (Sleep) or `15 00` (Wake / Refresh). Neither

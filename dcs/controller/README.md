@@ -304,6 +304,13 @@ No heater reboot, port reopening, schedule rewriting or replay of earlier
 commands is performed by rediscovery. The normal scheduler still dispatches
 due rows. Check the event log for missed or unsuccessful test commands.
 
+## Receiver shutdown
+
+During shutdown or session reset, the controller signals the receiver
+through an atomic flag and waits for its thread to exit. The receiver
+checks the flag between receive cycles, so an active serial exchange can
+still take its normal timeout to finish.
+
 ## USB serial-port recovery
 
 At startup the controller still opens `/dev/ttyUSB0`. Verify the physical
