@@ -1,4 +1,5 @@
 #pragma once
+#include "CtaEventLog.h"
 #include "TemperatureReadbacks.h"
 #include <cta2045/device/ICEA2045DeviceUCM.h>
 #include <condition_variable>
@@ -90,17 +91,9 @@ public:
         return !stopped && !sleeping && !pending && Clock::now() < deadline;
     }
 
-    Result command(Device& d, Load request) {
+    Result command(Device& d, Load request, const std::string& eventId = {}) {
         std::lock_guard<std::mutex> guard(outgoing);
-        const auto start = Clock::now();
-        auto result = request.send(d);
-        if (result.responesCode == cea2045::ResponseCode::OK &&
-            (request.command != 'a' || (result.hasIntermediateResponseCode && !result.intermediateResponseCode))) {
-            load = request;
-            if (load.command == 'e') load.command = 0;
-            loadStart = start;
-        }
-        return result;
+        return sendLoad(d, request, eventId, false);
     }
     Result setPrice(Device& d, Price request) {
         std::lock_guard<std::mutex> guard(outgoing);
@@ -125,14 +118,76 @@ public:
     template<class Report>
     void replay(Device& d, Clock::time_point deadline, Report report) {
         std::lock_guard<std::mutex> guard(outgoing);
-        auto active = load.remaining(elapsed(loadStart));
-        if (active.command && current(deadline))
-            report("load_control", active.argument, active.send(d));
+        if (current(deadline)) {
+            if (loadUncertain) {
+                logCtaEvent("command_skipped", "internal", "load_control", "load_state_unknown",
+                    "", "execution=unknown", loadEventId, "wake_refresh");
+            } else if (load.command) {
+                const auto active = load.remaining(elapsed(loadStart));
+                if (active.command)
+                    report("load_control", active.argument, sendLoad(d, active, loadEventId, true));
+            }
+        }
         auto rates = price.remaining(elapsed(priceStart));
         if (rates.known && current(deadline))
             report("relative_price", rates.present, rates.send(d));
     }
 private:
+    // Only an explicit rejection or a local block leaves prior knowledge intact.
+    // A response length error, generic error or reserved status cannot establish
+    // whether the SGD changed its load (Table 11-3).
+    static bool rejectedOrBlocked(const Result& result) {
+        using cea2045::ResponseCode;
+        switch (result.responesCode) {
+        case ResponseCode::NAK:
+        case ResponseCode::APPLICATION_NAK:
+        case ResponseCode::PAYLOAD_TOO_LARGE:
+        case ResponseCode::PAYLOAD_NOT_NEGOTIATED:
+        case ResponseCode::MESSAGE_TYPE_UNSUPPORTED:
+        case ResponseCode::CAPABILITY_UNKNOWN:
+        case ResponseCode::CAPABILITY_UNSUPPORTED:
+            return true;
+        case ResponseCode::OK:
+            if (!result.hasIntermediateResponseCode) return false;
+            switch (result.intermediateResponseCode) {
+            case 1: case 2: case 3: case 5: case 7: case 8: return true;
+            default: return false;
+            }
+        default: return false;
+        }
+    }
+
+    // Caller holds outgoing through the exchange. A Wake arriving during a
+    // replacement must see its outcome before deciding what to refresh.
+    Result sendLoad(Device& d, Load request, const std::string& eventId, bool refresh) {
+        const auto start = Clock::now();
+        Result result{};
+        try {
+            result = request.send(d);
+        } catch (...) {
+            forgetLoad(eventId);
+            throw;
+        }
+        if (result.responesCode == cea2045::ResponseCode::OK &&
+            (request.command != 'a' || (result.hasIntermediateResponseCode && !result.intermediateResponseCode))) {
+            if (!refresh) {
+                load = request.command == 'e' ? Load{} : request;
+                loadUncertain = false;
+                loadEventId = eventId;
+                loadStart = start;
+            }
+        } else if (!rejectedOrBlocked(result)) {
+            forgetLoad(eventId);
+        }
+        return result;
+    }
+
+    void forgetLoad(const std::string& eventId) {
+        load = Load{};
+        loadUncertain = true;
+        loadEventId = eventId;
+    }
+
     static unsigned elapsed(Clock::time_point start) {
         return std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - start).count();
     }
@@ -142,5 +197,7 @@ private:
     bool connectionKnown = false;
     Clock::time_point received, loadStart, priceStart;
     Load load{};
+    bool loadUncertain = false;
+    std::string loadEventId;
     Price price{};
 };

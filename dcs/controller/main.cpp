@@ -1633,7 +1633,7 @@ bool perform_command(GridRefresh& grid, TemperatureReadbacks& temperatures, char
         case 'a': case 's': case 'e': case 'l': case 'g': case 'c':
             cout << commandName << endl;
             result = grid.command(*dev, {static_cast<char>(tolower(cmd)), argument,
-                value, units, hasEfficiency, efficiency});
+                value, units, hasEfficiency, efficiency}, eventId);
             break;
         case 'o':
             cout << "outside communication found" << endl;

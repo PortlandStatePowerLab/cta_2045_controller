@@ -1796,6 +1796,88 @@ public:
     std::future<ResponseCodes> intermediateGetTemperatureOffset(unsigned char code) override { return reply(code); }
 };
 
+static void checkUncertainWakeLoad()
+{
+    struct Device : TemperatureDevice {
+        ResponseCodes result{};
+        bool fail = false;
+        std::future<ResponseCodes> send(int code) {
+            requests.push_back(code);
+            if (fail) throw std::runtime_error("interrupted load command");
+            std::promise<ResponseCodes> response;
+            response.set_value(result);
+            return response.get_future();
+        }
+        std::future<ResponseCodes> basicShed(unsigned char) override { return send(1); }
+        std::future<ResponseCodes> basicEndShed(unsigned char) override { return send(2); }
+        std::future<ResponseCodes> basicLoadUp(unsigned char) override { return send(23); }
+        std::future<ResponseCodes> intermediateSetAdvancedLoadUp(
+            unsigned short, unsigned short, unsigned char) override { return send(12); }
+        std::future<ResponseCodes> basicPresentRelativePrice(unsigned char code) override { return reply(code); }
+    } device;
+    GridRefresh grid;
+    const GridRefresh::Load shed{'s', 0, 0, 0, false, 0}, normal{'e', 0, 0, 0, false, 0};
+    const GridRefresh::Load replacement{'l', 0, 0, 0, false, 0}, advanced{'a', 30, 1, 0, false, 0};
+    grid.setPrice(device, {true, false, 99, 0, 0});
+    const auto wake = [&](std::vector<int> expected) {
+        device.requests.clear();
+        grid.signal(false);
+        GridRefresh::Clock::time_point deadline;
+        assert(grid.wait(deadline));
+        grid.replay(device, deadline, [](const char*, unsigned, const ResponseCodes&) {});
+        assert(device.requests == expected);
+    };
+    for (auto code : {ResponseCode::NO_ACK_RECEIVED, ResponseCode::TIMEOUT,
+                      ResponseCode::INVALID_RESPONSE, ResponseCode::BAD_CRC,
+                      ResponseCode::SEND_ERROR, ResponseCode::REBOOT_PENDING}) {
+        device.result = ResponseCodes{};
+        grid.command(device, shed);
+        device.result.responesCode = code;
+        grid.command(device, normal);
+        wake({99});
+        device.result.responesCode = ResponseCode::APPLICATION_NAK;
+        grid.command(device, replacement);
+        wake({99}); // Rejection cannot restore an uncertain load.
+    }
+    for (auto code : {ResponseCode::NAK, ResponseCode::APPLICATION_NAK,
+                      ResponseCode::MESSAGE_TYPE_UNSUPPORTED, ResponseCode::PAYLOAD_NOT_NEGOTIATED,
+                      ResponseCode::PAYLOAD_TOO_LARGE}) {
+        device.result = ResponseCodes{};
+        grid.command(device, shed);
+        device.result.responesCode = code;
+        grid.command(device, replacement);
+        device.result = ResponseCodes{};
+        wake({1, 99});
+    }
+    for (int status : {-1, 0, 1, 4, 5, 6, 255}) {
+        device.result = ResponseCodes{};
+        grid.command(device, shed);
+        device.result.hasIntermediateResponseCode = status >= 0;
+        device.result.intermediateResponseCode = static_cast<unsigned char>(status);
+        grid.command(device, advanced);
+        if (status == 0) wake({12, 99});
+        else if (status == 1 || status == 5) wake({1, 99});
+        else wake({99});
+    }
+    device.result = ResponseCodes{};
+    grid.command(device, replacement);
+    wake({23, 99});
+    device.result.responesCode = ResponseCode::TIMEOUT;
+    wake({23, 99});
+    wake({99}); // An uncertain refresh cannot be repeated on another Wake.
+    device.result = ResponseCodes{};
+    grid.command(device, shed);
+    device.fail = true;
+    try {
+        grid.command(device, replacement);
+        assert(false);
+    } catch (const std::runtime_error&) {}
+    device.fail = false;
+    wake({99});
+    grid.command(device, normal);
+    wake({99});
+}
+
 static void checkGridRefresh()
 {
     struct Device : TemperatureDevice {
@@ -2423,6 +2505,7 @@ int main()
     checkOutboundReplies();
     checkReboot();
     checkGridRefresh();
+    checkUncertainWakeLoad();
     checkPayloadLimits();
     checkIntermediateCorrelation();
     checkIntermediatePayloads();

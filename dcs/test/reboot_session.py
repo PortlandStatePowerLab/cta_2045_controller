@@ -219,6 +219,83 @@ def check_scheduled_outcomes(work, port, env):
     print("PASS: scheduled outcomes, event IDs, NAK reasons and no control retries")
 
 
+def check_uncertain_wake(work, port, env):
+    """A lost Run Normal reply must not revive the preceding indefinite Shed."""
+    (work / "schedule.csv").write_text(
+        "time,command,argument,event_id,value,units,efficiency\n"
+        "1,s,0,shed1,,,\n1,e,0,normal1,,,\n"
+    )
+    path = work / "wake.csv"
+    ack = bytes([6, 0])
+    serial = bytearray()
+    loads = []
+    awake = refreshed_connection = refreshed_time = False
+    with (work / "wake.log").open("wb") as log, subprocess.Popen(
+            [work / "controller", "--schedule", "--outside-comm=auto", "--simple-time-sync=manual"],
+            cwd=work, env=dict(env, CTA_EVENT_LOG_PATH=str(path)), stdin=subprocess.PIPE,
+            stdout=log, stderr=subprocess.STDOUT) as proc:
+        try:
+            deadline = time.monotonic() + 30
+            while proc.poll() is None:
+                assert time.monotonic() < deadline, (loads, awake, refreshed_connection, refreshed_time)
+                if not select.select([port], [], [], 0.2)[0]:
+                    continue
+                serial.extend(os.read(port, 4096))
+                while len(serial) >= 2:
+                    if serial[0] in (6, 21):
+                        del serial[:2]
+                        continue
+                    if len(serial) < 4:
+                        break
+                    size = 6 + int.from_bytes(serial[2:4], "big")
+                    if len(serial) < size:
+                        break
+                    kind, payload = serial[1], bytes(serial[4:size-2])
+                    del serial[:size]
+                    reply = b""
+                    if kind == 1:
+                        op = payload[0]
+                        if op in (1, 2):
+                            loads.append(op)
+                            assert loads in ([1], [1, 2]), loads
+                            if op == 1:
+                                reply = basic(3, 1)
+                            # Run Normal receives only a Link ACK.
+                        elif op == 18:
+                            reply = basic(19, 1) + basic(20, 0)
+                        elif payload == bytes([3, 20]):
+                            reply = basic(21, 0)
+                        elif payload == bytes([3, 21]):
+                            awake = True
+                        elif op == 14:
+                            refreshed_connection |= awake and payload[1] == 1
+                            reply = basic(3, 14)
+                    elif kind == 3 and payload:
+                        reply = packet(3, bytes([25, 5]))
+                    elif kind == 2 and payload:
+                        if payload == bytes([1, 1]):
+                            reply = packet(2, bytes([1, 129]) + bytes(14))
+                        else:
+                            refreshed_time |= awake and payload[:2] == bytes([2, 0])
+                            reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
+                    os.write(port, ack + reply)
+                    if refreshed_time:
+                        proc.stdin.write(b"q\n")
+                        proc.stdin.flush()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert proc.returncode == 0 and loads == [1, 2] and refreshed_connection and refreshed_time
+    with path.open(newline="") as source:
+        rows = list(csv.DictReader(source))
+    assert any(r["event_id"] == "normal1" and r["event"] == "command_completed"
+               and r["result"] == "timeout" for r in rows)
+    skipped = [r for r in rows if r["source"] == "wake_refresh" and r["command"] == "load_control"]
+    assert len(skipped) == 1 and skipped[0]["event_id"] == "normal1", skipped
+    assert skipped[0]["event"] == "command_skipped" and skipped[0]["result"] == "load_state_unknown"
+    print("PASS: Wake withheld stale Shed and preserved connection and UTC refresh")
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     master, slave = os.openpty()
@@ -236,6 +313,7 @@ def main():
                         main_cpp, *files, "-o", work / "controller"], cwd=work, check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CTA_")}
         check_scheduled_outcomes(work, master, env)
+        check_uncertain_wake(work, master, env)
         env["CTA_EVENT_LOG_PATH"] = str(work / "events.csv")
         with subprocess.Popen([work / "controller"], cwd=work, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:

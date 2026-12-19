@@ -65,6 +65,21 @@ An application timeout includes `link_ack=received`. A failed or partial
 write includes `transmission=failed_or_incomplete`. Neither causes the
 controller to retry a scheduled control command.
 
+## Wake after an uncertain load command
+
+If Run Normal times out after a successful Shed, a later Wake sends
+neither command. In `cta_events.csv` look for `command_skipped` with
+source `wake_refresh`, command `load_control` and result `load_state_unknown`.
+The event ID identifies the scheduled command involved when available.
+The skip describes a refresh decision and leaves the original outcome intact.
+
+An explicit Link or Application NAK preserves the previous load and its
+original expiry. For Advanced Load Up, missing status, response length
+error (04), other error (06) and reserved statuses leave execution uncertain.
+A successfully acknowledged explicit load replaces the cached state.
+Acknowledged Run Normal clears it. A status poll alone cannot determine
+which command was applied. Verify actual operation independently on the SGD.
+
 ## Communication health
 
 Filter `cta_events.csv` on command `communication_health`. Monitoring is

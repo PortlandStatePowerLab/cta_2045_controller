@@ -358,8 +358,16 @@ an off-hour Simple Time Sync. The cache lasts for this controller session.
 Finite durations count down during Sleep. Refresh rounds down to a
 representable duration, omits expired loads and promotes the next price
 when the current period ends. Durations without a known end retain their
-wire codes. Run Normal clears the cached load. A new Sleep cancels unsent
+wire codes. Acknowledged Run Normal clears the cached load. A new Sleep cancels unsent
 refresh work. Routine service resumes after refresh.
+
+If a load command or load refresh has an uncertain outcome, the controller
+discards the previous load and withholds load control on subsequent Wake
+requests. This includes a missing acknowledgment, a failed write or an
+unusable reply. Explicit rejection or a local block leaves the prior state
+unchanged. Only an accepted explicit load command or Run Normal resolves
+uncertainty in that session. Connection, price and time refresh still run
+when applicable within the original ten-second budget.
 
 Check `sleep` and `wake_refresh` in `cta_events.csv` and individual command
 results. The 10-second budget begins when the Basic message is processed.
