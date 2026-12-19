@@ -30,10 +30,11 @@ CTA-2045 device over the serial port configured in `main.cpp` (currently
   one GET readback. The associated verification rows in `cta_events.csv`
   include `delay_seconds=10` so the reply can be correlated with its SET
   command.
-- Commodity rows are paired with the operational-state response from the same
-  periodic polling cycle. Standalone state queries, including the final
-  shutdown query, remain in `cta_events.csv` and do not create partial
-  commodity rows. The primary CSV contains electricity consumption (0)
+- Only a reply matched to an active Operational State Query can fill the
+  state field of an open commodity row. Valid state reports received during
+  another request or while idle still receive a Link ACK and appear in
+  `cta_events.csv`. A state query by itself never opens a commodity row.
+  The primary CSV contains electricity consumption (0)
   and regular and Advanced Load Up storage (6, 7, 10, 11). Rated levels
   (8 and 9) stay out of this file. Blank measurements indicate an absent
   commodity or an unsupported field (all six bytes set to FF). A measured

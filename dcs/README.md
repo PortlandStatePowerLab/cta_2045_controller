@@ -202,6 +202,14 @@ The service loop checks the schedule before retrying. Each poll keeps its
 original 60 or 30 second cadence. A retry never carries into the next poll.
 Actual send times depend on serial traffic and service-loop availability.
 
+### Operational State and commodity samples
+
+The controller logs valid state reports even when no state query is pending.
+Only a State Query Response matched to an active Operational State Query
+can complete an open commodity row. The response has no transaction ID,
+so a late reply arriving during another state query cannot be distinguished
+from that query's reply by opcode alone.
+
 ### Request write failures
 
 The controller waits for a Link ACK/NAK only when the serial port accepts

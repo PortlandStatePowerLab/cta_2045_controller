@@ -169,6 +169,7 @@ public:
 	virtual void processAppNakReceived(cea2045Basic *message) = 0;
 	virtual void processAppNakSent(unsigned char, unsigned char, bool) {}
 	virtual void processOperationalStateReceived(cea2045Basic *message) = 0;
+	virtual void processMatchedOperationalState(unsigned char) {}
 	virtual bool supportsReboot() const { return false; }
 	virtual void processReboot(unsigned char, bool, bool) {}
 	virtual void processSleepWake(bool, bool, std::chrono::steady_clock::time_point) {}

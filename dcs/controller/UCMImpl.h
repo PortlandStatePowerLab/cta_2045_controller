@@ -107,6 +107,7 @@ public:
 	virtual void processAppNakReceived(cea2045::cea2045Basic *message);
 	void processAppNakSent(unsigned char rejectedOpcode, unsigned char reason, bool sent) override;
 	virtual void processOperationalStateReceived(cea2045::cea2045Basic *message);
+	void processMatchedOperationalState(unsigned char state) override;
 	GridRefresh grid;
 	std::atomic<bool> stopService{false};
 	std::atomic<bool> restart{false};

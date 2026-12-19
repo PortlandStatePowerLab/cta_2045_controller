@@ -125,6 +125,7 @@ public:
 	virtual void portChanged(PortState) {}
 	virtual bool takeSilenceReset() { return false; }
 	virtual void observeCommunication(CommunicationSignal) {}
+	virtual void processMatchedOperationalState(unsigned char) {}
 	virtual void processMatchedCommodity(cea2045MessageHeader*, int) {}
 	virtual void processTemperatureGetStatus(const unsigned char*) {}
 	virtual void processAmbiguousLoadUpStatus(const unsigned char*) {}

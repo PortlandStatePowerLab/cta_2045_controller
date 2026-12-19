@@ -417,6 +417,8 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 			? basic->opCode1 == OPER_STATE_RESP
 			: basic->opCode1 == APP_ACK && basic->opCode2 == request->opCode1)
 		{
+			if (request->opCode1 == OPER_STATE_REQ)
+				m_processMessage->processMatchedOperationalState(basic->opCode2);
 			if (request->opCode1 == REBOOT_REQUEST)
 				m_processMessage->rebootAcknowledged(request->opCode2);
 			response->setResponseCode(ResponseCode::OK);

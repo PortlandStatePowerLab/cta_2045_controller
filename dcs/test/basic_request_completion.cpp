@@ -751,6 +751,28 @@ static void checkCommodityReads()
     Bytes electricity{6, 128, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0};
     assert(exchange(-1, {electricity}).responesCode == ResponseCode::OK);
     assert(csv().find(",0,0,,", first.size()) != std::string::npos);
+    const auto pending = csv();
+    const auto stateReply = [&](unsigned char state) {
+        port.sent.clear();
+        port.replyOnSend = {6, 0};
+        const auto frame = makeFrame(8, 1, {OPER_STATE_RESP, state});
+        port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+    };
+    // A previous query's late reply arrives during the temperature poll.
+    stateReply(1);
+    auto temperature = device.intermediateGetPresentTemperature();
+    device.processNextRequest();
+    assert(temperature.get().responesCode == ResponseCode::TIMEOUT);
+    assert(port.sent.size() == 2 && port.sent.back() == Bytes({6, 0}));
+    std::ifstream stateLog("commodity_events.csv");
+    const std::string stateEvents(std::istreambuf_iterator<char>(stateLog), {});
+    assert(stateEvents.find("operational_state,inbound,query_operational_state,received") != std::string::npos);
+    assert(csv() == pending);
+    stateReply(4);
+    auto query = device.basicQueryOperationalState();
+    device.processNextRequest();
+    assert(query.get().responesCode == ResponseCode::OK);
+    assert(csv() == pending + ",4\n");
     unsetenv("CTA_COMMODITY_LOG_PATH");
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
 }

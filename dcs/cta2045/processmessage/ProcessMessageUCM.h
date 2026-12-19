@@ -138,6 +138,10 @@ public:
 	{
 		m_ucm->observeCommunication(signal);
 	}
+	void processMatchedOperationalState(unsigned char state) override
+	{
+		m_ucm->processMatchedOperationalState(state);
+	}
 	void processMatchedCommodity(cea2045MessageHeader* frame, int requested) override
 	{
 		auto* reply = reinterpret_cast<cea2045CommodityResponse*>(frame);
