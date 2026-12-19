@@ -245,6 +245,12 @@ void CEA2045SerialPort::disconnect()
 	m_retryAt = now() + chrono::seconds(5);
 }
 
+bool CEA2045SerialPort::disconnectPending()
+{
+	lock_guard<mutex> lock(m_mutex);
+	return m_disconnected;
+}
+
 PortState CEA2045SerialPort::servicePort()
 {
 	lock_guard<mutex> lock(m_mutex);

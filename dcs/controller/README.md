@@ -317,6 +317,11 @@ commodity row. Queued and newly submitted requests fail with `send_error`
 while offline. The existing scheduler continues to consume due rows.
 Review the test timeline for commands that failed during the outage.
 
+Port loss while awaiting a Link ACK or subsequent reply produces
+`serial_disconnected` with unknown execution. The controller skips
+read retries for this result and never replays the interrupted command.
+Ordinary silence still produces `no_ack_received` or `timeout`.
+
 With a verified identity the controller retries every five seconds. It
 checks identity before opening and again before configuring the descriptor.
 A mismatched adapter receives no controller commands. Matching relies on
@@ -477,7 +482,15 @@ shape as the current request cannot be distinguished on the wire.
 
 The serial receive path keeps partial frames across reads and processes
 multiple frames received together. A bad checksum rejects that frame while
-preserving later buffered frames. If the header declares an oversized payload,
+preserving later buffered frames. During a response wait, the controller
+sends `15 03` and keeps the original deadline. A subsequent matching reply
+determines the outcome, including an explicit application rejection. A
+`bad_checksum` serial entry can therefore accompany a successful command.
+If no matching reply arrives, `bad_crc` indicates corruption during the
+exchange and leaves execution uncertain. Check the serial trace before
+attributing a damaged frame to a specific command.
+
+If the header declares an oversized payload,
 the receiver sends an Invalid Length Link NAK and discards the rest of the
 serial burst until a quiet read of up to 100 ms. Traffic received in that
 burst can be lost because the stream has no start-of-frame marker.

@@ -243,6 +243,23 @@ do not restart the clock. A subsequent frame in the final read gets its
 own start time. Host observations include USB buffering and scheduling
 effects and cannot establish physical wire timing.
 
+### Checksum recovery during an exchange
+
+When a complete frame fails checksum validation, the controller records
+`bad_checksum`, sends a Checksum Error Link NAK (`15 03`) and continues
+matching frames within the original response deadline. The controller
+does not resend the request or restart its timer. Only the SGD can
+retransmit its damaged reply. A valid response already buffered behind
+the damaged frame remains eligible.
+
+If the wait expires after a checksum failure, the request returns
+`bad_crc` unless a more specific result applies. This describes the
+exchange. The damaged frame might have been unrelated to the request.
+
+If the serial driver detects a hangup or hard I/O failure during either
+response wait, the request returns `serial_disconnected`. The receive loop
+handles recovery between exchanges. The interrupted request is never replayed.
+
 ### Intermediate reply matching
 
 For Intermediate requests the controller checks both opcode bytes against

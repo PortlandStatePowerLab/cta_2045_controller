@@ -145,7 +145,7 @@ private:
 	unsigned int m_peerMaxPayloadBytes = 0;
 	bool m_discardUntilIdle = false;
 
-	enum class FrameResult { Incomplete, Processed, CompletedRequest, TimedOut };
+	enum class FrameResult { Incomplete, Processed, CompletedRequest, TimedOut, ChecksumError };
 	void expireFrame(ReceiveBuffer& buffer, unsigned int count);
 
 	void resetNegotiation();

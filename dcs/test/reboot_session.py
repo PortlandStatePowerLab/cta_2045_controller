@@ -158,7 +158,10 @@ def exercise_discovery(proc, port, late):
 
 def check_scheduled_outcomes(work, port, env):
     ack = bytes([6, 0])
-    replies = [ack + basic(3, 1), bytes([21, 3]), ack + basic(4, 5),
+    damaged = bytearray(basic(3, 1))
+    damaged[-1] ^= 1
+    corrected = False
+    replies = [ack + damaged, bytes([21, 3]), ack + basic(4, 5),
                b"", ack, bytes([21, 254])]
     expected = [
         ("ok", "application_acknowledged", "", ""),
@@ -187,6 +190,11 @@ def check_scheduled_outcomes(work, port, env):
                 serial.extend(os.read(port, 4096))
                 while len(serial) >= 2:
                     if serial[0] in (6, 21):
+                        if serial[:2] == bytes([21, 3]):
+                            assert seen == [1] and not corrected
+                            corrected = True
+                            # The SGD retransmits only its damaged response.
+                            os.write(port, basic(3, 1))
                         del serial[:2]
                         continue
                     if len(serial) < 4:
@@ -212,7 +220,7 @@ def check_scheduled_outcomes(work, port, env):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    assert proc.returncode == 0 and seen == list(range(1, 7)), seen
+    assert proc.returncode == 0 and corrected and seen == list(range(1, 7)), seen
     console = (work / "console.log").read_bytes()
     assert b"PASSED!" not in console and b"DISPATCHING" in console
     with path.open(newline="") as source:
@@ -223,7 +231,7 @@ def check_scheduled_outcomes(work, port, env):
         assert r["event_id"] == f"case{i}" and r["result"] == result, r
         assert r["details"] == "execution=" + assessment, r
         assert (r["nak_code"], r["nak_reason"]) == (code, reason), r
-    print("PASS: scheduled outcomes, event IDs, NAK reasons and no control retries")
+    print("PASS: scheduled outcomes, corrected reply after checksum NAK and no control retries")
 
 
 def check_uncertain_wake(work, port, env):

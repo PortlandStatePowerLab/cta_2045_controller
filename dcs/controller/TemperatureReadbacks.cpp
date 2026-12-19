@@ -183,6 +183,7 @@ const char* responseCodeName(ResponseCode code)
 	case ResponseCode::PAYLOAD_NOT_NEGOTIATED: return "payload_not_negotiated";
 	case ResponseCode::PAYLOAD_TOO_LARGE: return "payload_too_large";
 	case ResponseCode::INTER_MESSAGE_TIMEOUT: return "inter_message_timeout";
+	case ResponseCode::SERIAL_DISCONNECTED: return "serial_disconnected";
 	case ResponseCode::SEND_ERROR: return "send_error";
 	}
 	return "unknown";

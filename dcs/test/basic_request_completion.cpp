@@ -456,6 +456,11 @@ static void checkSerialRecovery()
     setenv("CTA_EVENT_LOG_PATH", "port_events.csv", 1);
     struct TestPort : CEA2045SerialPort {
         TestPort() : CEA2045SerialPort("test_adapter") {}
+        int master = -1, dropOnRead = 0;
+        int recv(unsigned char *data, int length, int waitMS) override {
+            if (dropOnRead && --dropOnRead == 0) ::close(master);
+            return CEA2045SerialPort::recv(data, length, waitMS);
+        }
         steady_clock::time_point time{};
         std::string identity = "original";
         std::string adapterIdentity(dev_t) const override { return identity; }
@@ -521,6 +526,23 @@ static void checkSerialRecovery()
     port.time += minutes(20);
     assert(port.servicePort() == PortState::Waiting);
     assert(unlink("test_adapter") == 0);
+    for (int drop : {1, 2}) {
+        TestPort active;
+        active.master = attach();
+        active.dropOnRead = drop;
+        assert(active.open());
+        LinkLayerCommImpl link(&active);
+        CEA2045DeviceUCM client(&link, &processor);
+        if (drop == 2) assert(write(active.master, "\x06\x00", 2) == 2);
+        auto shed = client.basicShed(5);
+        client.processNextRequest();
+        auto result = shed.get();
+        assert(result.responesCode == ResponseCode::SERIAL_DISCONNECTED);
+        assert(!retryReadLink(result, 1));
+        assert(active.servicePort() == PortState::Disconnected);
+        assert(active.servicePort() == PortState::Waiting);
+        assert(unlink("test_adapter") == 0);
+    }
     std::ifstream events("port_events.csv");
     const std::string log(std::istreambuf_iterator<char>(events), {});
     for (auto result : {"disconnected", "retry_failed", "identity_mismatch", "reopened"})
@@ -1603,6 +1625,52 @@ static void checkAdvancedLoadUp()
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
 }
 
+static void checkCorruptFrameRecovery()
+{
+    RecordingPort port({}, false);
+    LinkLayerCommImpl link(&port);
+    PayloadReceiver receiver;
+    ProcessMessageUCM processor(&receiver);
+    CEA2045DeviceUCM device(&link, &processor);
+    const Bytes ack{6, 0}, checksumNak{21, 3};
+    const auto damaged = [](Bytes frame) {
+        frame.back() ^= 1;
+        return frame;
+    };
+    const auto run = [&](std::future<ResponseCodes> request, std::initializer_list<Bytes> frames) {
+        port.sent.clear();
+        port.replyOnSend = ack;
+        for (const auto& frame : frames)
+            port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        device.processNextRequest();
+        return request.get();
+    };
+    const auto corrupt = damaged(makeFrame(8, 1, {CUST_OVERRIDE, 1}));
+    const auto accepted = makeFrame(8, 1, {APP_ACK, SHED});
+    auto reply = run(device.basicShed(1), {corrupt, accepted});
+    assert(reply.responesCode == ResponseCode::OK);
+    assert((port.sent == std::vector<Bytes>{makeFrame(8, 1, {SHED, 1}), checksumNak, ack}));
+
+    reply = run(device.basicShed(1), {corrupt, makeFrame(8, 1, {APP_NAK, 5})});
+    assert(reply.responesCode == ResponseCode::APPLICATION_NAK && reply.applicationNakReason == 5);
+    reply = run(device.basicShed(1), {corrupt, damaged(accepted), makeFrame(8, 1, {APP_ACK, LOADUP})});
+    assert(reply.responesCode == ResponseCode::BAD_CRC);
+    assert(port.sent.size() == 4 && port.sent[1] == checksumNak && port.sent[2] == checksumNak);
+    // A later request with no corruption retains its own timeout.
+    assert(run(device.basicShed(1), {}).responesCode == ResponseCode::TIMEOUT);
+
+    const auto payload = makeFrame(8, 3, {MAXPAYLOAD_RESP, 5});
+    assert(run(device.queryMaxPayload(), {damaged(payload), payload}).responesCode == ResponseCode::OK);
+    Bytes values{6, 128, 0};
+    values.resize(3 + sizeof(cea2045CommodityData), 0);
+    const auto reading = makeFrame(8, 2, values);
+    const auto temperature = makeFrame(8, 2, {3, 0x84, 0, 0, 1, 0, 0, 20});
+    reply = run(device.intermediateGetCommodity(), {damaged(reading), temperature, reading});
+    assert(reply.responesCode == ResponseCode::OK);
+    assert(receiver.commodityReplies == 1 && receiver.records == 1 && receiver.temperatures == 0);
+    assert(port.sent.size() == 4 && port.sent[1] == checksumNak && port.sent[3] == ack);
+}
+
 static void checkApplicationTiming()
 {
     struct TimedPort : RecordingPort {
@@ -1650,6 +1718,14 @@ static void checkApplicationTiming()
     port.reads = {{0, ack}, {20, makeFrame(8, 1, {APP_ACK, LOADUP})}};
     assert(shed() == ResponseCode::TIMEOUT);
     assert(port.waits.at(2) < port.waits.at(1));
+    Bytes damaged = reply;
+    damaged.back() ^= 1;
+    port.reads = {{0, ack}, {20, damaged}, {20, damaged}, {0, head}, {0, tail}};
+    assert(shed() == ResponseCode::OK);
+    assert(port.waits.at(3) < port.waits.at(2) && port.waits[2] < port.waits[1]);
+    assert(port.waits.at(4) <= 500);
+    port.reads = {{0, ack}, {20, damaged}, {3100, reply}};
+    assert(shed() == ResponseCode::BAD_CRC);
     port.reads = {{0, ack}};
     port.waits.clear();
     auto query = device.queryMaxPayload();
@@ -2505,6 +2581,7 @@ static void checkFrameLog()
     unsetenv("CTA_SERIAL_FRAME_LOG_PATH");
     assert(SerialFrameLog::start());
     checkMalformedLinkAck();
+    checkCorruptFrameRecovery();
     checkFrameDuration();
     checkActivationStatus();
     checkSerialFrameRecovery();

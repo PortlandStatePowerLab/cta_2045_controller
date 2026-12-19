@@ -129,6 +129,7 @@ private:
 public:
 	LinkLayerCommImpl(ICommunicationPort *communicationPort);
 	virtual ~LinkLayerCommImpl();
+	bool disconnectPending() override { return m_communicationPort->disconnectPending(); }
 	PortState servicePort() override { return m_communicationPort->servicePort(); }
 
 	virtual int sendRequest(const unsigned char *buffer, int length);

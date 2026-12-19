@@ -117,6 +117,7 @@ class ILinkLayerComm : public ILinkLayerCommSend, public ILinkLayerCommRecv
 public:
 	ILinkLayerComm() {};
 	virtual ~ILinkLayerComm() {};
+	virtual bool disconnectPending() { return false; }
 	virtual PortState servicePort() { return PortState::Ready; }
 };
 

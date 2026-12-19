@@ -143,6 +143,7 @@ public:
 	virtual ~CEA2045SerialPort();
 
 	bool open() override;
+	bool disconnectPending() override;
 	PortState servicePort() override;
 	bool restoreDefaultBaud();
 	bool recoveryAvailable();

@@ -550,7 +550,6 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	if (buffer.getNumBytes() < frameSize)
 		return FrameResult::Incomplete;
 
-	bool completed = false;
 	const bool validChecksum = Checksum::validate(buffer.getBuffer(), frameSize);
 	// Invalid length and checksum errors outrank Message Timeout (Table 8-2).
 	// Only the first declared frame spans the reads. Preserve any following bytes.
@@ -562,15 +561,15 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	SerialFrameLog::received(buffer.getBuffer(), frameSize, validChecksum ? "complete" : "bad_checksum");
 	if (!validChecksum)
 	{
+		// A damaged frame cannot be attributed to the pending request. Reject
+		// only this frame and keep any following bytes for normal matching.
 		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::CHECKSUM_ERROR);
-		if (pending != nullptr)
-		{
-			pending->setResponseCode(ResponseCode::BAD_CRC);
-			completed = true;
-		}
+		buffer.consume(frameSize);
+		return pending ? FrameResult::ChecksumError : FrameResult::Processed;
 	}
+	bool completed = false;
 	// Get UTC Time generates a nine-byte reply outside the outbound request queue.
-	else if (header->isIntermediateMessage() && payloadLength == 2 &&
+	if (header->isIntermediateMessage() && payloadLength == 2 &&
 		buffer.getBuffer()[sizeof(*header)] == GET_UTC_TIME &&
 		buffer.getBuffer()[sizeof(*header) + 1] == 0 && m_peerMaxPayloadBytes < 9)
 		m_linkLayer->sendLinkLayerNak(LinkLayerNakCode::REQUEST_NOT_SUPPORTED);
@@ -580,12 +579,9 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 		processRequest(header);
 
 	// Count intact link traffic separately from a successful matched application reply.
-	if (validChecksum)
-	{
-		const bool application = header->isBasicMessage() || header->isIntermediateMessage();
-		m_processMessage->observeCommunication(application && completed && pending && pending->successfulReply()
-			? CommunicationSignal::ApplicationSuccess : CommunicationSignal::Frame);
-	}
+	const bool application = header->isBasicMessage() || header->isIntermediateMessage();
+	m_processMessage->observeCommunication(application && completed && pending && pending->successfulReply()
+		? CommunicationSignal::ApplicationSuccess : CommunicationSignal::Frame);
 	buffer.consume(frameSize);
 	return completed ? FrameResult::CompletedRequest : FrameResult::Processed;
 }
@@ -600,12 +596,13 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 	// The consumed ACK's read time survives logging and callback processing.
 	const auto startDeadline = application ? buffer.lastRead() + milliseconds(3100)
 		: steady_clock::now() + milliseconds(3000);
+	bool sawChecksumError = false;
 	while (true)
 	{
 		auto deadline = startDeadline;
 		if (buffer.getNumBytes())
 		{
-			if (application && buffer.firstRead() > startDeadline)
+			if ((application ? buffer.firstRead() : buffer.lastRead()) > startDeadline)
 			{
 				// Leave late traffic for ordinary unsolicited frame handling.
 				break;
@@ -623,12 +620,22 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 			return true;
 		if (result == FrameResult::TimedOut)
 			break;
+		if (result == FrameResult::ChecksumError)
+		{
+			sawChecksumError = true;
+			continue;
+		}
 		if (result == FrameResult::Processed)
 			continue;
 
 		const auto wait = remainingMs(deadline);
 		if (!wait || m_linkLayer->recv(buffer, wait) == 0)
 		{
+			if (m_linkLayer->disconnectPending())
+			{
+				message->setResponseCode(ResponseCode::SERIAL_DISCONNECTED);
+				return false;
+			}
 			if (buffer.getNumBytes())
 				expireFrame(buffer, buffer.getNumBytes());
 			break;
@@ -640,7 +647,7 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 	if (status >= 0)
 		message->setResponseCode(ResponseCode::INVALID_RESPONSE, true, static_cast<unsigned char>(status));
 	else
-		message->setResponseCode(ResponseCode::TIMEOUT);
+		message->setResponseCode(sawChecksumError ? ResponseCode::BAD_CRC : ResponseCode::TIMEOUT);
 	return false;
 }
 
@@ -702,6 +709,11 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 			break;
 		if (result == FrameResult::Incomplete && m_linkLayer->recv(buffer, (timeout - elapsed).count()) == 0)
 			break;
+	}
+	if (m_linkLayer->disconnectPending())
+	{
+		message->setResponseCode(ResponseCode::SERIAL_DISCONNECTED);
+		return false;
 	}
 	m_processMessage->observeCommunication(CommunicationSignal::NoAck);
 	message->setResponseCode(ResponseCode::NO_ACK_RECEIVED);

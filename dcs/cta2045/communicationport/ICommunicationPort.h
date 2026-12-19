@@ -114,6 +114,8 @@ public:
 	ICommunicationPort(){}
 	virtual ~ICommunicationPort(){}
 
+	// Observe a failed descriptor without consuming the recovery notification.
+	virtual bool disconnectPending() { return false; }
 	virtual PortState servicePort() { return PortState::Ready; }
 	virtual bool open() = 0;
 	virtual void close() = 0;
