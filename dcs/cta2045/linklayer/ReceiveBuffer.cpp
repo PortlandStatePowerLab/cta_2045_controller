@@ -135,7 +135,7 @@ int ReceiveBuffer::read(ICommunicationPort *port, unsigned int waitMS)
 
 	if (bytesRead > 0)
 	{
-		m_lastRead = std::chrono::steady_clock::now();
+		m_lastRead = readTime();
 		if (!m_numBytes)
 			m_firstRead = m_lastRead;
 		m_numBytes += bytesRead;

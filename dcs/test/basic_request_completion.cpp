@@ -839,6 +839,58 @@ static void checkChecksumAlignment()
     assert(!Checksum::validate(nullptr, 2));
 }
 
+static void checkFrameDuration()
+{
+    using namespace std::chrono;
+    struct TimedBuffer : ReceiveBuffer {
+        TimedBuffer() : ReceiveBuffer(512) {}
+        steady_clock::time_point observed = steady_clock::now();
+        steady_clock::time_point readTime() const override { return observed; }
+    };
+    const Bytes valid = makeFrame(8, 1, {APP_ACK, SHED});
+    const Bytes ack{6, 0}, timeout{21, 5};
+    for (int duration : {499, 500, 501, 550}) {
+        TimedBuffer buffer;
+        RecordingPort port(Bytes(valid.begin(), valid.begin() + 3), false);
+        LinkLayerCommImpl link(&port);
+        UCMImpl ucm;
+        ProcessMessageUCM processor(&ucm);
+        CEA2045DeviceUCM device(&link, &processor);
+        device.recvOne(buffer);
+        buffer.observed += milliseconds(300);
+        port.incoming = {valid[3]};
+        device.recvOne(buffer);
+        assert(port.sent.empty());
+        buffer.observed += milliseconds(duration - 300);
+        port.incoming.assign(valid.begin() + 4, valid.end());
+        port.incoming.insert(port.incoming.end(), valid.begin(), valid.end());
+        device.recvOne(buffer);
+        assert(buffer.getNumBytes() == 0);
+        assert((port.sent == std::vector<Bytes>{duration <= 500 ? ack : timeout, ack}));
+    }
+
+    TimedBuffer buffer;
+    RecordingPort port({6}, false);
+    LinkLayerCommImpl link(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&link, &processor);
+    device.recvOne(buffer);
+    buffer.observed += milliseconds(550);
+    port.incoming = {0};
+    device.recvOne(buffer);
+    assert(port.sent.empty() && !buffer.getNumBytes());
+
+    // Checksum error has priority over a simultaneous message timeout.
+    port.incoming.assign(valid.begin(), valid.begin() + 4);
+    device.recvOne(buffer);
+    buffer.observed += milliseconds(501);
+    port.incoming.assign(valid.begin() + 4, valid.end());
+    port.incoming.back() ^= 1;
+    device.recvOne(buffer);
+    assert((port.sent == std::vector<Bytes>{{21, 3}}));
+}
+
 static void checkSerialFrameRecovery()
 {
     const Bytes linkAck{0x06, 0x00};
@@ -1604,6 +1656,16 @@ static void checkApplicationTiming()
     device.processNextRequest();
     assert(query.get().responesCode == ResponseCode::TIMEOUT);
     assert(port.waits.at(1) > 2900 && port.waits[1] <= 3000);
+
+    const auto payload = makeFrame(8, 3, {MAXPAYLOAD_RESP, 5});
+    port.reads = {{0, ack}, {0, Bytes(payload.begin(), payload.begin() + 4)},
+                  {550, Bytes(payload.begin() + 4, payload.end())}};
+    port.waits.clear();
+    auto slowQuery = device.queryMaxPayload();
+    device.processNextRequest();
+    assert(slowQuery.get().responesCode == ResponseCode::TIMEOUT);
+    assert(port.waits.at(2) <= 500 && processor.dataLinkCount == 0);
+    assert(processor.incompleteCount == 2);
 }
 
 static void checkPeriodicReadRetries()
@@ -2443,6 +2505,7 @@ static void checkFrameLog()
     unsetenv("CTA_SERIAL_FRAME_LOG_PATH");
     assert(SerialFrameLog::start());
     checkMalformedLinkAck();
+    checkFrameDuration();
     checkActivationStatus();
     checkSerialFrameRecovery();
     checkMessageTypeProbes();

@@ -110,7 +110,6 @@
 #include <thread>
 #include <chrono>
 #include <time.h>
-#include "../util/MSTimer.h"
 #include "../util/Checksum.h"
 #include "../linklayer/ILinkLayerComm.h"
 #include "../message/CEA2045Message.h"
@@ -130,7 +129,7 @@ private:
 	ILinkLayerComm *m_linkLayer;
 	IProcessMessage *m_processMessage;
 
-	unsigned int m_receiveTimeoutMS;
+	const std::chrono::milliseconds m_frameLimit;
 
 	std::thread *m_recvThread;
 
@@ -146,9 +145,8 @@ private:
 	unsigned int m_peerMaxPayloadBytes = 0;
 	bool m_discardUntilIdle = false;
 
-	MSTimer m_receiveTimer;
-
-	enum class FrameResult { Incomplete, Processed, CompletedRequest };
+	enum class FrameResult { Incomplete, Processed, CompletedRequest, TimedOut };
+	void expireFrame(ReceiveBuffer& buffer, unsigned int count);
 
 	void resetNegotiation();
 	void checkSilence();

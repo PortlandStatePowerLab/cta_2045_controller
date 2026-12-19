@@ -234,9 +234,14 @@ Unrelated frames do not restart the response window. Late starts go
 through ordinary unsolicited processing. Maximum payload negotiation
 retains its separate 3,000 ms wait for a complete reply.
 
-The shared protocol timer uses steady_clock for the outgoing 100 ms
-application delay and incomplete-frame timeout. Read timestamps are
-host observations subject to USB buffering and scheduling latency.
+The outgoing 100 ms application delay and receive deadlines use
+`steady_clock`. The receiver measures frame duration from the first
+serial read containing the frame to the read that completes it. The same
+500 ms maximum applies during idle reception, discovery and active
+exchanges. Completion at exactly 500 ms is allowed. Intermediate reads
+do not restart the clock. A subsequent frame in the final read gets its
+own start time. Host observations include USB buffering and scheduling
+effects and cannot establish physical wire timing.
 
 ### Intermediate reply matching
 

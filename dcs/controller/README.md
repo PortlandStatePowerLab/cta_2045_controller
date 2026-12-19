@@ -177,6 +177,14 @@ poll intervals, schedule timestamps and CSV formats are unchanged.
 For bench verification, compare both the reply start and frame duration
 against the bus capture, especially for long commodity replies.
 
+The 500 ms frame limit also applies to unsolicited messages and Data Link
+replies. A checksum-valid frame observed over more than 500 ms is logged
+as `incomplete` in `cta_serial_frames.csv` and skipped before dispatch.
+The UCM returns Message Timeout (`15 05`) for a timed-out message, including
+when the last read contained all remaining bytes. A following frame is
+processed separately. Invalid length and checksum errors take precedence
+under Table 8-2. Expired Link ACK/NAK packets receive no reply.
+
 ## Reviewing interruptions after a run
 
 After the serial worker stops, the controller writes a `communication_summary`

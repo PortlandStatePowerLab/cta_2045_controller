@@ -102,6 +102,7 @@
  */
 
 #include "CEA2045Device.h"
+#include <algorithm>
 #include "../message/CEA2045MessageCommodityResponse.h"
 #include "../linklayer/SerialFrameLog.h"
 #include "message/RelativePriceGroup.h"
@@ -113,12 +114,24 @@ namespace cea2045 {
 static constexpr unsigned int maxFrameBytes =
 	MAX_PAYLOAD_BYTES + sizeof(cea2045MessageHeader) + sizeof(unsigned short);
 
+// Table 6-3 (tML). Keep shorter configured receive limits available.
+static constexpr unsigned int maxFrameMs = 500;
+
+static unsigned int remainingMs(chrono::steady_clock::time_point deadline)
+{
+	const auto remaining = deadline - chrono::steady_clock::now();
+	if (remaining <= chrono::steady_clock::duration::zero())
+		return 0;
+	auto wait = chrono::duration_cast<chrono::milliseconds>(remaining);
+	return static_cast<unsigned int>(wait.count() + (wait < remaining));
+}
+
 //======================================================================================
 
 CEA2045Device::CEA2045Device(ILinkLayerComm *linkLayer, IProcessMessage *processMessage, unsigned int receiveTimeoutMS) :
 	m_linkLayer(linkLayer),
 	m_processMessage(processMessage),
-	m_receiveTimeoutMS(receiveTimeoutMS),
+	m_frameLimit(min(receiveTimeoutMS, maxFrameMs)),
 	m_recvThread(NULL),
 	m_shutdown(false),
 	m_isRunning(false)
@@ -132,7 +145,7 @@ CEA2045Device::CEA2045Device(std::unique_ptr<ILinkLayerComm> linkLayer, std::uni
 	m_p_processMessage(std::move(processMessage)),
 	m_linkLayer(m_p_linkLayer.get()),
 	m_processMessage(m_p_processMessage.get()),
-	m_receiveTimeoutMS(receiveTimeoutMS),
+	m_frameLimit(min(receiveTimeoutMS, maxFrameMs)),
 	m_recvThread(NULL),
 	m_shutdown(false),
 	m_isRunning(false)
@@ -474,6 +487,16 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 
 //======================================================================================
 
+void CEA2045Device::expireFrame(ReceiveBuffer& buffer, unsigned int count)
+{
+	SerialFrameLog::received(buffer.getBuffer(), count, "incomplete");
+	const auto first = buffer.getBuffer()[0];
+	// Section 8.1: never answer a Link ACK or NAK with another acknowledgment.
+	if (first != LINK_LAYER_ACK_MSG_TYP1 && first != LINK_LAYER_NAK_MSG_TYP1)
+		m_processMessage->processIncompleteMessage(m_linkLayer, buffer.getBuffer(), count);
+	buffer.consume(count);
+}
+
 CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	ReceiveBuffer &buffer, Message *pending)
 {
@@ -485,6 +508,11 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 	checkSilence();
 	if (header->isLinkLayerAckNak())
 	{
+		if (buffer.lastRead() - buffer.firstRead() > m_frameLimit)
+		{
+			expireFrame(buffer, sizeof(cea2045Link));
+			return FrameResult::Processed;
+		}
 		// Table 8-1 reserves both bytes for the ACK. Keep the next frame aligned.
 		if (!header->isLinkLayerNak() && !isLinkAck(header))
 		{
@@ -524,6 +552,13 @@ CEA2045Device::FrameResult CEA2045Device::processReceiveBuffer(
 
 	bool completed = false;
 	const bool validChecksum = Checksum::validate(buffer.getBuffer(), frameSize);
+	// Invalid length and checksum errors outrank Message Timeout (Table 8-2).
+	// Only the first declared frame spans the reads. Preserve any following bytes.
+	if (validChecksum && buffer.lastRead() - buffer.firstRead() > m_frameLimit)
+	{
+		expireFrame(buffer, frameSize);
+		return pending ? FrameResult::TimedOut : FrameResult::Processed;
+	}
 	SerialFrameLog::received(buffer.getBuffer(), frameSize, validChecksum ? "complete" : "bad_checksum");
 	if (!validChecksum)
 	{
@@ -565,31 +600,18 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 	// The consumed ACK's read time survives logging and callback processing.
 	const auto startDeadline = application ? buffer.lastRead() + milliseconds(3100)
 		: steady_clock::now() + milliseconds(3000);
-	unsigned int timedOutBytes = 0;
 	while (true)
 	{
 		auto deadline = startDeadline;
-		if (application && buffer.getNumBytes())
+		if (buffer.getNumBytes())
 		{
-			if (buffer.firstRead() > startDeadline)
+			if (application && buffer.firstRead() > startDeadline)
 			{
 				// Leave late traffic for ordinary unsolicited frame handling.
 				break;
 			}
-			deadline = buffer.firstRead() + milliseconds(500);
-			if (buffer.lastRead() > deadline)
-			{
-				// A delayed read can also contain the next independent frame.
-				timedOutBytes = buffer.getNumBytes();
-				auto* header = reinterpret_cast<cea2045MessageHeader*>(
-					const_cast<unsigned char*>(buffer.getBuffer()));
-				if (timedOutBytes >= sizeof(cea2045Link) && header->isLinkLayerAckNak())
-					timedOutBytes = sizeof(cea2045Link);
-				else if (timedOutBytes >= sizeof(*header) && header->getLength() <= MAX_PAYLOAD_BYTES)
-					timedOutBytes = std::min<unsigned int>(timedOutBytes,
-						sizeof(*header) + header->getLength() + sizeof(unsigned short));
-				break;
-			}
+			const auto frameDeadline = buffer.firstRead() + m_frameLimit;
+			deadline = application ? frameDeadline : min(startDeadline, frameDeadline);
 		}
 		const auto result = processReceiveBuffer(buffer, message);
 		if (m_processMessage && m_processMessage->rebootPending() && result != FrameResult::CompletedRequest)
@@ -599,25 +621,18 @@ bool CEA2045Device::waitForResponse(Message *message, ReceiveBuffer &buffer)
 		}
 		if (result == FrameResult::CompletedRequest)
 			return true;
+		if (result == FrameResult::TimedOut)
+			break;
 		if (result == FrameResult::Processed)
 			continue;
 
-		const auto remaining = deadline - steady_clock::now();
-		auto wait = duration_cast<milliseconds>(remaining);
-		if (wait < remaining)
-			wait += milliseconds(1);
-		if (wait.count() <= 0 || m_linkLayer->recv(buffer, wait.count()) == 0)
+		const auto wait = remainingMs(deadline);
+		if (!wait || m_linkLayer->recv(buffer, wait) == 0)
 		{
-			timedOutBytes = buffer.getNumBytes();
+			if (buffer.getNumBytes())
+				expireFrame(buffer, buffer.getNumBytes());
 			break;
 		}
-	}
-
-	if (timedOutBytes)
-	{
-		SerialFrameLog::received(buffer.getBuffer(), timedOutBytes, "incomplete");
-		m_processMessage->processIncompleteMessage(m_linkLayer, buffer.getBuffer(), timedOutBytes);
-		buffer.consume(timedOutBytes);
 	}
 	if (message->getMessageCode() != MessageCode::MAX_PAYLOAD_REQUEST)
 		m_processMessage->observeCommunication(CommunicationSignal::ResponseTimeout);
@@ -641,7 +656,9 @@ bool CEA2045Device::waitForAck(Message *message, ReceiveBuffer &buffer, MessageC
 	{
 		auto *header = reinterpret_cast<cea2045MessageHeader *>(
 			const_cast<unsigned char *>(buffer.getBuffer()));
-		if (buffer.getNumBytes() >= sizeof(cea2045Link) && (isLinkAck(header) || header->isLinkLayerNak()))
+		if (buffer.getNumBytes() >= sizeof(cea2045Link) &&
+			buffer.lastRead() - buffer.firstRead() <= m_frameLimit &&
+			(isLinkAck(header) || header->isLinkLayerNak()))
 		{
 			checkSilence();
 			if (ackReceived != nullptr)
@@ -824,7 +841,6 @@ void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 			receiveBuffer.reset();
 			m_discardUntilIdle = false;
 			resetNegotiation();
-			m_receiveTimer.reset();
 			if (port == PortState::Reopened) m_requestHandler.setOffline(false);
 		}
 		if (port != PortState::Waiting) m_processMessage->portChanged(port);
@@ -845,25 +861,17 @@ void CEA2045Device::recvOne(ReceiveBuffer &receiveBuffer)
 	}
 
 	const bool wasEmpty = receiveBuffer.getNumBytes() == 0;
-	const auto bytesRead = m_linkLayer->recv(receiveBuffer, receivePollMs);
+	const auto wait = wasEmpty ? receivePollMs :
+		min(receivePollMs, remainingMs(receiveBuffer.firstRead() + m_frameLimit));
+	const auto bytesRead = m_linkLayer->recv(receiveBuffer, wait);
 	if (wasEmpty && bytesRead == 0)
-	{
 		processNextRequest(receiveBuffer);
-		m_receiveTimer.reset();
-	}
-	else if (wasEmpty)
-		m_receiveTimer.reset();
 
 	while (processReceiveBuffer(receiveBuffer) == FrameResult::Processed)
-		m_receiveTimer.reset();
-
-	if (receiveBuffer.getNumBytes() > 0 && m_receiveTimer.getElapsedMS() >= m_receiveTimeoutMS)
 	{
-		SerialFrameLog::received(receiveBuffer.getBuffer(), receiveBuffer.getNumBytes(), "incomplete");
-		m_processMessage->processIncompleteMessage(m_linkLayer, receiveBuffer.getBuffer(),
-			receiveBuffer.getNumBytes());
-		receiveBuffer.reset();
 	}
+	if (receiveBuffer.getNumBytes() && chrono::steady_clock::now() >= receiveBuffer.firstRead() + m_frameLimit)
+		expireFrame(receiveBuffer, receiveBuffer.getNumBytes());
 }
 
 //======================================================================================

@@ -118,6 +118,11 @@ private:
 	unsigned int m_numBytes;
 	std::chrono::steady_clock::time_point m_firstRead{}, m_lastRead{};
 
+protected:
+	virtual std::chrono::steady_clock::time_point readTime() const {
+		return std::chrono::steady_clock::now();
+	}
+
 public:
 	ReceiveBuffer(unsigned int bufferLength);
 	virtual ~ReceiveBuffer();
