@@ -886,7 +886,10 @@ int main(int argc, char* argv[])
 		}
 	}
 
-	SerialFrameLog::start();
+	SerialFrameLog::start([](const char* reason, unsigned long long sequence) {
+		logCtaEvent("serial_recording_failed", "internal", "serial_frames", reason,
+			sequence ? to_string(sequence) : "", "trace=incomplete", "", "controller");
+	});
 	CEA2045SerialPort sp("/dev/ttyUSB0");
 	logCtaEvent(
 		"controller_started", "internal", "controller", "started",

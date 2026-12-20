@@ -626,5 +626,9 @@ If the 4,096-frame queue fills, the writer stops accepting frames and
 drains queued records while writes still succeed. A write failure drops
 the remaining queue. Recording does not restart automatically during the
 run. Consecutive sequence numbers can therefore end before the run ends.
+The controller registers a failure callback with the recorder and writes
+`serial_recording_failed` to the existing event log. On queue overflow the
+writer reports the event when it can resume. The standard error diagnostic
+is available immediately if the controller log is writable.
 The existing event, commodity, device information and selected raw payload
 files remain separate.

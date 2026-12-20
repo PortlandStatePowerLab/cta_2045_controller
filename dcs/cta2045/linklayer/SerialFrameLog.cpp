@@ -128,6 +128,8 @@ class Writer {
     std::ofstream output;
     std::string path;
     bool running = false;
+    FailureHandler onFailure = nullptr;
+    bool overflow = false;
     bool maskContinuation = false;
     unsigned long long sequence = 0;
 
@@ -136,6 +138,14 @@ class Writer {
         std::unique_lock<std::mutex> lock(mutex);
         while (running || !queue.empty()) {
             ready.wait(lock, [&]{ return !running || !queue.empty(); });
+            // Keep event-file I/O off the serial thread and outside the queue lock.
+            if (overflow) {
+                overflow = false;
+                const auto lastQueued = sequence;
+                lock.unlock();
+                if (onFailure) onFailure("queue_full", lastQueued);
+                lock.lock();
+            }
             if (queue.empty()) break;
             Frame frame = std::move(queue.front());
             queue.pop_front();
@@ -147,15 +157,19 @@ class Writer {
                 std::cerr << "Serial frame recording failed at sequence " << frame.sequence << ": " << path << '\n';
                 running = false;
                 queue.clear();
+                lock.unlock();
+                if (onFailure) onFailure("write_failed", frame.sequence);
                 break;
             }
         }
     }
 public:
     ~Writer() { close(); }
-    bool open()
+    bool open(FailureHandler handler)
     {
         close();
+        onFailure = handler;
+        overflow = false;
         const char* events = std::getenv("CTA_EVENT_LOG_PATH");
         const char* configured = std::getenv("CTA_SERIAL_FRAME_LOG_PATH");
         std::string base = events && *events ? events : "logs/cta_events.csv";
@@ -170,6 +184,7 @@ public:
         output.flush();
         if (!output) {
             std::cerr << "Cannot start serial frame recording: " << path << '\n';
+            if (onFailure) onFailure("open_failed", 0);
             return false;
         }
         sequence = 0;
@@ -194,6 +209,8 @@ public:
         if (!running) return;
         if (queue.size() >= 4096) {
             running = false;
+            overflow = true;
+            ready.notify_one();
             std::cerr << "Serial frame recording stopped: write queue full at sequence " << sequence << '\n';
             return;
         }
@@ -222,7 +239,7 @@ public:
 Writer writer;
 }
 
-bool start() { return writer.open(); }
+bool start(FailureHandler handler) { return writer.open(handler); }
 void stop() { writer.close(); }
 void received(const unsigned char* bytes, unsigned count, const char* status)
 {

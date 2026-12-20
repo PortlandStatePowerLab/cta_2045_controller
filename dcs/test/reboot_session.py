@@ -203,7 +203,9 @@ def check_scheduled_outcomes(work, port, env):
     serial, seen = bytearray(), []
     with (work / "console.log").open("wb") as log, subprocess.Popen(
             [work / "controller", "--schedule", "--outside-comm=manual", "--simple-time-sync=manual"],
-            cwd=work, env=dict(env, CTA_EVENT_LOG_PATH=str(path)), stdin=subprocess.PIPE,
+            cwd=work, env=dict(env, CTA_EVENT_LOG_PATH=str(path),
+                               CTA_SERIAL_FRAME_LOG_PATH=str(work / "missing" / "frames.csv")),
+            stdin=subprocess.PIPE,
             stdout=log, stderr=subprocess.STDOUT) as proc:
         try:
             deadline = time.monotonic() + 30
@@ -247,6 +249,9 @@ def check_scheduled_outcomes(work, port, env):
     assert proc.returncode == 0 and corrected and seen == list(range(1, 7)), seen
     console = (work / "console.log").read_bytes()
     assert b"PASSED!" not in console and b"DISPATCHING" in console
+    assert b"Cannot start serial frame recording" in console
+    assert path.read_text().count(",serial_recording_failed,internal,serial_frames,open_failed,") == 1
+    print("PASS: trace open failure reported once while scheduled controls continue")
     with path.open(newline="") as source:
         rows = [r for r in csv.DictReader(source)
                 if r["source"] == "schedule" and r["event"] == "command_completed"]

@@ -327,6 +327,12 @@ after recording stops. Compare the last recorded traffic with the final
 expected exchanges in `cta_events.csv`. A normal exit alone cannot confirm
 trace coverage.
 
+The `serial_recording_failed` event in `cta_events.csv` has command
+`serial_frames` and details `trace=incomplete`. The result is `open_failed`
+with an empty argument, `write_failed` with the failed sequence number,
+or `queue_full` with the last queued sequence number. The warning does
+not change command results, stop the test or retry the recording.
+
 ## Receiver shutdown
 
 During shutdown or session reset, the controller signals the receiver

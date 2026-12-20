@@ -2635,7 +2635,11 @@ static void checkFrameLog()
 {
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
     setenv("CTA_SERIAL_FRAME_LOG_PATH", "missing_directory/frames.csv", 1);
-    assert(!SerialFrameLog::start());
+    static bool notified = false;
+    assert(!SerialFrameLog::start([](const char* reason, unsigned long long sequence) {
+        notified = std::string(reason) == "open_failed" && sequence == 0;
+    }));
+    assert(notified);
     unsetenv("CTA_SERIAL_FRAME_LOG_PATH");
     assert(SerialFrameLog::start());
     checkMalformedLinkAck();
