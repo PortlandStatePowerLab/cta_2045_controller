@@ -7,6 +7,7 @@
 #include <poll.h>
 #include "CtaEventLog.h"
 #include "CommandOutcome.h"
+#include "CapabilityComparison.h"
 #include "CtaUtcClock.h"
 #include "IntermediateResponseCode.h"
 #include "PowerLevelInput.h"
@@ -351,14 +352,13 @@ static chrono::steady_clock::time_point syncUtcTime(ICEA2045DeviceUCM& device, c
 	return retry;
 }
 
-// CTA-2045-B 11.1.1.2. Bits 9-31 are reserved.
-static constexpr array<const char*, 9> capabilityNames{{
-	"Cycling", "Tier Mode", "Price Mode", "Temperature Offset",
-	"Continuously Variable Power", "Discretely Variable Power",
-	"Advanced Load Up", "Price Stream", "SGD Efficiency Level"
-}};
+static pair<unsigned, unsigned> peerGeneration(const UCMImpl& ucm)
+{
+	return make_pair(ucm.resetGeneration(), ucm.recoveryGeneration());
+}
 
-static void verifyCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bool enabled)
+static void verifyCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bool enabled,
+	const ResponseCodes& before, const UCMImpl& ucm, pair<unsigned, unsigned> generation)
 {
 	const string argument = "bit=" + to_string(bit) + " requested=" + (enabled ? "1" : "0");
 	const string source = "capability_readback";
@@ -367,15 +367,18 @@ static void verifyCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bo
 	try
 	{
 		const auto reply = device.intermediateGetDeviceInformation().get();
+		const bool sameSession = generation == peerGeneration(ucm);
+		const CapabilityComparison comparison(before, reply, bit, sameSession);
 		const string status = queryCompletion(reply);
 		string verification = "unavailable";
 		string details = "readback=" + status;
-		if (reply.hasCapabilityBitmap)
+		if (reply.hasCapabilityBitmap && sameSession)
 		{
 			const bool actual = (reply.capabilityBitmap & (1u << bit)) != 0;
 			verification = actual == enabled ? "match" : "mismatch";
 			details += string(" observed=") + (actual ? "1" : "0");
 		}
+		details += " " + comparison.details;
 		logCtaEvent("verification_completed", "outbound", "device_information", verification,
 			argument, details, "", source, "1", "1",
 			reply.responesCode == ResponseCode::NAK ? to_string(reply.linkNakByte) : "", "", "", "",
@@ -383,19 +386,53 @@ static void verifyCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bo
 			reply.hasIntermediateResponseCode ? status : "");
 		cout << capabilityNames[bit] << " capability verification: " << verification
 		     << " (" << argument << " " << details << ")" << endl;
+		if (!comparison.warning.empty())
+			cout << "WARNING: Other bitmap bits changed between readings.\n" << comparison.warning << flush;
 	}
 	catch (const exception& error)
 	{
 		logCtaEvent("verification_completed", "outbound", "device_information", "unavailable",
-			argument, error.what(), "", source, "1", "1");
+			argument, string("other_bits=unavailable error=") + error.what(), "", source, "1", "1");
 		cout << capabilityNames[bit] << " capability verification unavailable: " << error.what() << endl;
 	}
 }
 
-static void setCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bool enabled)
+static void setCapabilityBit(ICEA2045DeviceUCM& device, const UCMImpl& ucm, unsigned char bit, bool enabled)
 {
 	const char* action = enabled ? "enable" : "disable";
 	const string argument = "bit=" + to_string(bit) + ", action=" + action;
+	const auto generation = peerGeneration(ucm);
+	ResponseCodes before{};
+	logCtaEvent("query_sent", "outbound", "device_information", "pending",
+		argument, "", "", "capability_baseline", "1", "1");
+	try
+	{
+		before = device.intermediateGetDeviceInformation().get();
+		const string status = queryCompletion(before);
+		logCtaEvent("query_completed", "outbound", "device_information", status, argument,
+			before.hasCapabilityBitmap ? "before=" + bitmapHex(before.capabilityBitmap) : "before=unavailable",
+			"", "capability_baseline", "1", "1",
+			before.responesCode == ResponseCode::NAK ? to_string(before.linkNakByte) : "", "", "", "",
+			before.hasIntermediateResponseCode ? to_string(before.intermediateResponseCode) : "",
+			before.hasIntermediateResponseCode ? status : "");
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("query_exception", "outbound", "device_information", "error",
+			argument, error.what(), "", "capability_baseline", "1", "1");
+		cout << "Capability baseline failed. No write sent: " << error.what() << endl;
+		return;
+	}
+	if (generation != peerGeneration(ucm) || before.responesCode == ResponseCode::SERIAL_DISCONNECTED ||
+	    before.responesCode == ResponseCode::REBOOT_PENDING || before.responesCode == ResponseCode::SEND_ERROR)
+	{
+		logCtaEvent("command_skipped", "outbound", "set_capability_bit", "baseline_interrupted",
+			argument, "execution=not_sent", "", "interactive", "1", "3");
+		cout << "Capability baseline interrupted. No write sent." << endl;
+		return;
+	}
+	if (!before.hasCapabilityBitmap)
+		cout << "Baseline unavailable. Other bit changes cannot be determined." << endl;
 	cout << "Requesting " << capabilityNames[bit] << " capability " << argument << endl;
 	logCtaEvent("command_sent", "outbound", "set_capability_bit", "pending",
 		argument, "", "", "interactive", "1", "3");
@@ -418,7 +455,7 @@ static void setCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bool 
 		case ResponseCode::BAD_CRC:
 		case ResponseCode::INVALID_RESPONSE:
 		case ResponseCode::TIMEOUT:
-			verifyCapabilityBit(device, bit, enabled);
+			verifyCapabilityBit(device, bit, enabled, before, ucm, generation);
 			break;
 		default:
 			break;
@@ -1413,7 +1450,7 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 					cout << "Capability change cancelled. No request sent." << endl;
 					break;
 				}
-				setCapabilityBit(*device, static_cast<unsigned char>(selection[0] - '0'), enabled);
+				setCapabilityBit(*device, ucm, static_cast<unsigned char>(selection[0] - '0'), enabled);
 				break;
 			}
 			

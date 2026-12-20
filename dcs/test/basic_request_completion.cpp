@@ -20,6 +20,7 @@
 #include <easylogging++.h>
 
 #include "controller/UCMImpl.h"
+#include "controller/CapabilityComparison.h"
 #include "controller/Rediscovery.h"
 #include "controller/ReadRetry.h"
 #include "controller/TemperatureReadbacks.h"
@@ -1352,6 +1353,24 @@ static void checkRelativePrices()
 
 static void checkCapabilityBitmap()
 {
+    ResponseCodes before{}, after{};
+    before.hasCapabilityBitmap = after.hasCapabilityBitmap = true;
+    for (unsigned bit = 0; bit <= 8; ++bit) {
+        after.capabilityBitmap = 1u << bit;
+        CapabilityComparison selected(before, after, bit, true);
+        assert(selected.warning.empty() && selected.details.find("other_bits=unchanged") != std::string::npos);
+    }
+    before.capabilityBitmap = 0x80000102u;
+    after.capabilityBitmap = 0x44;
+    CapabilityComparison changes(before, after, 6, true);
+    assert(changes.details == "before=0x80000102 after=0x00000044 other_bits=changed "
+                              "other_mask=0x80000106 bit1=1->0 bit2=0->1 bit8=1->0 bit31=1->0");
+    assert(changes.warning.find("Bit 31 (Reserved) 1->0") != std::string::npos);
+    assert(changes.warning.find("Bit 6 ") == std::string::npos);
+    CapabilityComparison recovered(before, after, 6, false);
+    assert(recovered.warning.empty() && recovered.details.find("other_bits=unavailable") != std::string::npos);
+    assert(recovered.details.find("reason=communication_reset_or_recovery") != std::string::npos);
+
     RecordingPort port({}, false);
     LinkLayerCommImpl link(&port);
     UCMImpl ucm;

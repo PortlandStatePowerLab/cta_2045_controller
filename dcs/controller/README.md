@@ -422,8 +422,8 @@ group. A successful group completion in `cta_events.csv` records
 logged separately as received.
 
 Enter `v` alone to set or `x` alone to clear one capability bit. At the
-selection prompt enter one digit and press Enter. The selection sends the
-request immediately. Press Enter on a blank line to cancel. Invalid input,
+selection prompt enter one digit and press Enter. The selection starts
+the read/write sequence without another prompt. Press Enter on a blank line to cancel. Invalid input,
 reserved bits 9–31 and incomplete selections send no write.
 
 | Bit | Capability |
@@ -453,6 +453,13 @@ reply advertising bit 6 (payload byte 15, mask `0x40`). A clear bit returns
 refreshes and delayed GETs. A blocked scheduled SET creates no follow-up GET.
 Basic Load Up is independent of this check.
 
+For each valid selection the controller requests a fresh GetInformation
+baseline (`capability_baseline`) instead of comparing against startup data.
+If the heater does not provide a valid baseline, the requested write can
+still proceed and the selected bit can still be verified. A detected reset,
+recovery, disconnect, pending reboot or transmission error during the
+baseline stops the sequence before the write.
+
 Sending a bitmap write invalidates the targeted bit. After an interactive
 `v` or `x` exchange, the controller queues one GetInformation (`01 01`),
 including after rejection, missing acknowledgment, timeout or malformed
@@ -461,14 +468,23 @@ skip verification. The controller never repeats the SET.
 
 Check `command_completed` for the original SET status. The separate
 `verification_completed` event with source `capability_readback` compares
-the requested bit to the matched `01 81` response. It checks only the
-selected bit. The full reply refreshes the capability cache.
+the requested bit to the matched `01 81` response. The full reply refreshes
+the capability cache.
 
 | Result | Meaning |
 | --- | --- |
 | `match` | The reported value matches the request. It may already have been set. |
 | `mismatch` | The heater reports the opposite value. The reported bitmap governs subsequent commands. |
-| `unavailable` | No valid bitmap was returned. Check the readback status in `details`. |
+| `unavailable` | The readback was invalid, missing or separated from the write by a reset or recovery. |
+
+The same event's `details` field records `before` and `after` as 32-bit hex
+values. `other_bits=changed` produces a console warning even if the selected
+bit matches. `other_mask` is the XOR of the two readings with the selected
+bit excluded. Each other change includes its direction, for example
+`bit8=1->0`. Bits 9–31 are labeled reserved. A zero mask gives
+`other_bits=unchanged`. A missing reading or intervening reset or recovery
+gives `other_bits=unavailable` and no mask. These observations cannot establish
+what caused a change. The controller makes no corrective writes.
 
 An unsuccessful Device Information refresh leaves bitmap-dependent commands
 blocked until a valid refresh. A successful readback also updates bit 3 for

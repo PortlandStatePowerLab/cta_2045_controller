@@ -534,9 +534,10 @@ Load Up permissions.
 
 Enter `v` to set or `x` to clear one capability bit. At the next prompt,
 enter a single digit from 0 through 8 or press Enter to cancel. For Advanced
-Load Up select 6. The controller requests Device Information once to verify
-the selected bit (11.1.1.2 and 11.1.1.3). Check both the
-SET result and the separate `capability_readback` events. A matching
+Load Up select 6. The controller requests Device Information before and
+after the write (11.1.1.2 and 11.1.1.3). Check the SET result and the
+separate `capability_readback` events for the selected bit and any
+other bits that changed between the two readings. A matching
 value may already have been present before the request. The controller
 never retries the write or starts an Advanced Load Up event to test it.
 

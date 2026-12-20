@@ -192,6 +192,11 @@ def check_capability_readback(work, port, env):
              for bit in range(9) for action in ("v", "x")]
     cases += [("v", 8, 0, 0, "mismatch"), ("x", 3, 2, 1, "mismatch"),
               ("v", 6, None, 1, "match"), ("x", 6, 0, None, "unavailable")]
+    # Deliberately vary the pre-write bitmap independently of previous readbacks.
+    snapshots = [(0, 1 << bit) if action == "v" else (1 << bit, 0)
+                 for action, bit, *_ in cases[:18]]
+    snapshots[0] = (0x80000102, 0x05)  # Match plus unrelated and reserved changes.
+    snapshots += [(0, 8), (8, 8), (None, 64), (64, None)]
     path = work / "capability.csv"
     serial = bytearray()
     writes = reads = 0
@@ -226,22 +231,20 @@ def check_capability_readback(work, port, env):
                     elif kind == 1:
                         reply = basic(19, 1) if payload[0] == 18 else basic(3, payload[0])
                     elif kind == 2 and payload[:2] == bytes([1, 3]):
-                        assert reads == writes + 1  # Includes the startup GET.
+                        assert reads == 2 * writes + 2  # Startup, then baseline before every write.
                         action, bit, status, _, _ = cases[writes]
                         assert payload == bytes([1, 3, bit, int(action == "v")])
                         writes += 1
                         if status is not None:
                             reply = packet(2, bytes([1, 131, status]))
                     elif kind == 2 and payload == bytes([1, 1]):
-                        assert reads == writes
-                        bit, _, observed = cases[reads - 1][1:4] if reads else (0, 0, 0)
+                        assert reads in (2 * writes, 2 * writes + 1)
+                        bitmap = snapshots[(reads - 1) // 2][(reads - 1) % 2] if reads else 0
                         info = bytes([1, 129]) + bytes(9)
-                        if observed is None:
+                        if bitmap is None:
                             info += bytes(3)
                         else:
-                            # Other defined bits have the opposite value, including across byte 14.
-                            bitmap = (1 << bit) if observed else (0x1FF ^ (1 << bit))
-                            info += (bitmap if reads else 0).to_bytes(4, "big")
+                            info += bitmap.to_bytes(4, "big")
                         reply = packet(2, info)
                         reads += 1
                     elif kind == 2 and payload:
@@ -251,12 +254,15 @@ def check_capability_readback(work, port, env):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    assert proc.returncode == 0 and writes == len(cases) and reads == writes + 1
+    assert proc.returncode == 0 and writes == len(cases) and reads == 2 * writes + 1
     with path.open(newline="") as source:
         rows = list(csv.DictReader(source))
     sets = [r for r in rows if r["event"] == "command_completed"
             and r["command"] == "set_capability_bit"]
     assert len(sets) == len(cases)
+    baselines = [r for r in rows if r["event"] == "query_completed"
+                 and r["source"] == "capability_baseline"]
+    assert len(baselines) == len(cases)
     for row, (action, bit, status, _, _) in zip(sets, cases):
         assert row["result"] == {0: "success", 2: "bad_value", None: "timeout"}[status], row
         assert row["argument"] == f"bit={bit}, action=" + ("enable" if action == "v" else "disable")
@@ -267,7 +273,23 @@ def check_capability_readback(work, port, env):
         assert row["argument"] == f"bit={bit} requested=" + str(int(action == "v"))
         assert ("observed=" + str(observed) if observed is not None else
                 "readback=invalid_response") in row["details"]
-    assert b"Advanced Load Up: capability_unknown" in (work / "capability.log").read_bytes()
+    for row, baseline, (before, after), (_, bit, *_) in zip(checks, baselines, snapshots, cases):
+        details = row["details"]
+        assert baseline["details"] in details
+        if before is None or after is None:
+            assert "other_bits=unavailable" in details and "other_mask=" not in details
+            continue
+        assert f"before=0x{before:08X} after=0x{after:08X}" in details
+        changed = (before ^ after) & ~(1 << bit)
+        assert f"other_mask=0x{changed:08X}" in details
+        assert ("other_bits=changed" if changed else "other_bits=unchanged") in details
+        assert f" bit{bit}=" not in details
+    assert "bit1=1->0 bit2=0->1 bit8=1->0 bit31=1->0" in checks[0]["details"]
+    console = (work / "capability.log").read_bytes()
+    assert console.count(b"WARNING: Other bitmap bits changed") == 2
+    assert b"Bit 8 (SGD Efficiency Level) 1->0" in console
+    assert b"Advanced Load Up: capability_unknown" in console
+    print("PASS: fresh bitmap comparisons, reserved changes, missing snapshots and independent SET outcomes")
     print("PASS: set/clear bits 0-8, invalid input cancellation, independent verification and no replay")
 
 
