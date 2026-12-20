@@ -532,8 +532,10 @@ bitmap. A failed refresh leaves support unknown. Only a matched successful
 Device Information reply can restore the Tier, Efficiency and Advanced
 Load Up permissions.
 
-After an interactive `v` or `x` write, the controller requests Device
-Information once to verify bit 6 (11.1.1.2 and 11.1.1.3). Check both the
+Enter `v` to set or `x` to clear one capability bit. At the next prompt,
+enter a single digit from 0 through 8 or press Enter to cancel. For Advanced
+Load Up select 6. The controller requests Device Information once to verify
+the selected bit (11.1.1.2 and 11.1.1.3). Check both the
 SET result and the separate `capability_readback` events. A matching
 value may already have been present before the request. The controller
 never retries the write or starts an Advanced Load Up event to test it.

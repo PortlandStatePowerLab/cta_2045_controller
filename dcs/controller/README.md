@@ -421,8 +421,28 @@ group. A successful group completion in `cta_events.csv` records
 `completion=link_ack` in the details. Application ACK/NAK messages are
 logged separately as received.
 
-Menu options `v` and `x` request enabling or clearing Advanced Load Up
-capability bit 6. The menu reports the status from the matching three-byte
+Enter `v` alone to set or `x` alone to clear one capability bit. At the
+selection prompt enter one digit and press Enter. The selection sends the
+request immediately. Press Enter on a blank line to cancel. Invalid input,
+reserved bits 9–31 and incomplete selections send no write.
+
+| Bit | Capability |
+| --- | --- |
+| 0 | Cycling |
+| 1 | Tier Mode |
+| 2 | Price Mode |
+| 3 | Temperature Offset |
+| 4 | Continuously Variable Power |
+| 5 | Discretely Variable Power |
+| 6 | Advanced Load Up |
+| 7 | Price Stream |
+| 8 | SGD Efficiency Level |
+
+For the previous Advanced Load Up operation, enter `v` or `x`, then `6`
+on the next line. Scheduled `v` remains a read-only Advanced Load Up GET.
+Only request authorized configuration changes. A heater may reject a
+change even when it advertises the feature. The menu reports the status
+from the matching three-byte
 `01 83` reply. Requests, replies, and completion are recorded in
 `cta_events.csv`. A Link ACK alone does not confirm the setting changed.
 
@@ -441,7 +461,8 @@ skip verification. The controller never repeats the SET.
 
 Check `command_completed` for the original SET status. The separate
 `verification_completed` event with source `capability_readback` compares
-the requested bit to the matched `01 81` response.
+the requested bit to the matched `01 81` response. It checks only the
+selected bit. The full reply refreshes the capability cache.
 
 | Result | Meaning |
 | --- | --- |

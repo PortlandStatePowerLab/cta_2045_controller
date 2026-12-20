@@ -186,11 +186,12 @@ def exercise_discovery(proc, port, late, schedule):
 
 
 def check_capability_readback(work, port, env):
-    # Each tuple is one manual action, SET status, observed bit and verification.
+    # Each tuple is one manual action, bit number, SET status, observed value and verification.
     # None withholds the SET reply or truncates the Device Information bitmap.
-    cases = [("v", 0, 1, "match"), ("x", 0, 0, "match"),
-             ("v", 0, 0, "mismatch"), ("x", 2, 1, "mismatch"),
-             ("v", None, 1, "match"), ("x", 0, None, "unavailable")]
+    cases = [(action, bit, 0, int(action == "v"), "match")
+             for bit in range(9) for action in ("v", "x")]
+    cases += [("v", 8, 0, 0, "mismatch"), ("x", 3, 2, 1, "mismatch"),
+              ("v", 6, None, 1, "match"), ("x", 6, 0, None, "unavailable")]
     path = work / "capability.csv"
     serial = bytearray()
     writes = reads = 0
@@ -199,8 +200,11 @@ def check_capability_readback(work, port, env):
             cwd=work, env=dict(env, CTA_EVENT_LOG_PATH=str(path)),
             stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as proc:
         try:
-            proc.stdin.write(("".join(case[0] + "\n" for case in cases) + "a\nq\n").encode())
+            invalid = "version\nxray\nv 6\nx\n\nv\n9\nx\n31\nv\n-1\nx\n1 2\nv\nabc\nx\n06\n"
+            commands = "".join(f"{action}\n{bit}\n" for action, bit, *_ in cases)
+            proc.stdin.write((invalid + commands + "a\nv\n6").encode())
             proc.stdin.flush()
+            proc.stdin.close()  # An incomplete final selection must not write.
             deadline = time.monotonic() + 40
             while proc.poll() is None:
                 assert time.monotonic() < deadline, (writes, reads)
@@ -223,17 +227,21 @@ def check_capability_readback(work, port, env):
                         reply = basic(19, 1) if payload[0] == 18 else basic(3, payload[0])
                     elif kind == 2 and payload[:2] == bytes([1, 3]):
                         assert reads == writes + 1  # Includes the startup GET.
-                        action, status, _, _ = cases[writes]
-                        assert payload == bytes([1, 3, 6, int(action == "v")])
+                        action, bit, status, _, _ = cases[writes]
+                        assert payload == bytes([1, 3, bit, int(action == "v")])
                         writes += 1
                         if status is not None:
                             reply = packet(2, bytes([1, 131, status]))
                     elif kind == 2 and payload == bytes([1, 1]):
                         assert reads == writes
-                        bit = cases[reads - 1][2] if reads else 0
-                        info = bytes([1, 129]) + bytes(12)
-                        if bit is not None:
-                            info += bytes([bit << 6])
+                        bit, _, observed = cases[reads - 1][1:4] if reads else (0, 0, 0)
+                        info = bytes([1, 129]) + bytes(9)
+                        if observed is None:
+                            info += bytes(3)
+                        else:
+                            # Other defined bits have the opposite value, including across byte 14.
+                            bitmap = (1 << bit) if observed else (0x1FF ^ (1 << bit))
+                            info += (bitmap if reads else 0).to_bytes(4, "big")
                         reply = packet(2, info)
                         reads += 1
                     elif kind == 2 and payload:
@@ -246,18 +254,21 @@ def check_capability_readback(work, port, env):
     assert proc.returncode == 0 and writes == len(cases) and reads == writes + 1
     with path.open(newline="") as source:
         rows = list(csv.DictReader(source))
-    sets = [r["result"] for r in rows if r["event"] == "command_completed"
+    sets = [r for r in rows if r["event"] == "command_completed"
             and r["command"] == "set_capability_bit"]
-    assert sets == ["success", "success", "success", "bad_value", "timeout", "success"], sets
+    assert len(sets) == len(cases)
+    for row, (action, bit, status, _, _) in zip(sets, cases):
+        assert row["result"] == {0: "success", 2: "bad_value", None: "timeout"}[status], row
+        assert row["argument"] == f"bit={bit}, action=" + ("enable" if action == "v" else "disable")
     checks = [r for r in rows if r["event"] == "verification_completed"
               and r["source"] == "capability_readback"]
-    assert [r["result"] for r in checks] == [case[3] for case in cases], checks
-    for row, (action, _, observed, _) in zip(checks, cases):
-        assert row["argument"] == "bit=6 requested=" + str(int(action == "v"))
+    assert [r["result"] for r in checks] == [case[4] for case in cases], checks
+    for row, (action, bit, _, observed, _) in zip(checks, cases):
+        assert row["argument"] == f"bit={bit} requested=" + str(int(action == "v"))
         assert ("observed=" + str(observed) if observed is not None else
                 "readback=invalid_response") in row["details"]
     assert b"Advanced Load Up: capability_unknown" in (work / "capability.log").read_bytes()
-    print("PASS: manual bit 6 writes, independent verification, no replay or stale permission")
+    print("PASS: set/clear bits 0-8, invalid input cancellation, independent verification and no replay")
 
 
 def check_scheduled_outcomes(work, port, env):

@@ -351,9 +351,16 @@ static chrono::steady_clock::time_point syncUtcTime(ICEA2045DeviceUCM& device, c
 	return retry;
 }
 
-static void verifyAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
+// CTA-2045-B 11.1.1.2. Bits 9-31 are reserved.
+static constexpr array<const char*, 9> capabilityNames{{
+	"Cycling", "Tier Mode", "Price Mode", "Temperature Offset",
+	"Continuously Variable Power", "Discretely Variable Power",
+	"Advanced Load Up", "Price Stream", "SGD Efficiency Level"
+}};
+
+static void verifyCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bool enabled)
 {
-	const string argument = string("bit=6 requested=") + (enabled ? "1" : "0");
+	const string argument = "bit=" + to_string(bit) + " requested=" + (enabled ? "1" : "0");
 	const string source = "capability_readback";
 	logCtaEvent("verification_sent", "outbound", "device_information", "pending",
 		argument, "", "", source, "1", "1");
@@ -365,7 +372,7 @@ static void verifyAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabl
 		string details = "readback=" + status;
 		if (reply.hasCapabilityBitmap)
 		{
-			const bool actual = (reply.capabilityBitmap & 0x40) != 0;
+			const bool actual = (reply.capabilityBitmap & (1u << bit)) != 0;
 			verification = actual == enabled ? "match" : "mismatch";
 			details += string(" observed=") + (actual ? "1" : "0");
 		}
@@ -374,23 +381,22 @@ static void verifyAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabl
 			reply.responesCode == ResponseCode::NAK ? to_string(reply.linkNakByte) : "", "", "", "",
 			reply.hasIntermediateResponseCode ? to_string(reply.intermediateResponseCode) : "",
 			reply.hasIntermediateResponseCode ? status : "");
-		cout << "Advanced Load Up capability verification: " << verification
+		cout << capabilityNames[bit] << " capability verification: " << verification
 		     << " (" << argument << " " << details << ")" << endl;
 	}
 	catch (const exception& error)
 	{
 		logCtaEvent("verification_completed", "outbound", "device_information", "unavailable",
 			argument, error.what(), "", source, "1", "1");
-		cout << "Advanced Load Up capability verification unavailable: " << error.what() << endl;
+		cout << capabilityNames[bit] << " capability verification unavailable: " << error.what() << endl;
 	}
 }
 
-static void setAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
+static void setCapabilityBit(ICEA2045DeviceUCM& device, unsigned char bit, bool enabled)
 {
-	constexpr unsigned char bit = 6;
 	const char* action = enabled ? "enable" : "disable";
-	const string argument = string("bit=6, action=") + action;
-	cout << "Requesting Advanced Load Up capability bit 6 " << action << endl;
+	const string argument = "bit=" + to_string(bit) + ", action=" + action;
+	cout << "Requesting " << capabilityNames[bit] << " capability " << argument << endl;
 	logCtaEvent("command_sent", "outbound", "set_capability_bit", "pending",
 		argument, "", "", "interactive", "1", "3");
 	try
@@ -412,7 +418,7 @@ static void setAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
 		case ResponseCode::BAD_CRC:
 		case ResponseCode::INVALID_RESPONSE:
 		case ResponseCode::TIMEOUT:
-			verifyAdvancedLoadUpCapability(device, enabled);
+			verifyCapabilityBit(device, bit, enabled);
 			break;
 		default:
 			break;
@@ -872,7 +878,7 @@ static void sendRelativePrice(GridRefresh& grid, ICEA2045DeviceUCM& device, cons
 
 // A peer reboot must interrupt both the menu and any secondary prompt.
 // Read one line without buffering input beyond the current command.
-static bool readCommand(const atomic<bool>& restart, string& line)
+static bool readCommand(const atomic<bool>& restart, string& line, bool requireNewline = false)
 {
 	cout.flush();
 	line.clear();
@@ -885,7 +891,7 @@ static bool readCommand(const atomic<bool>& restart, string& line)
 		char c;
 		const auto count = read(STDIN_FILENO, &c, 1);
 		if (count < 0 && errno == EINTR) continue;
-		if (count <= 0) return !line.empty();
+		if (count <= 0) return !requireNewline && !line.empty();
 		if (c == '\n') return !restart;
 		if (c != '\r') line += c;
 	}
@@ -1144,8 +1150,8 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 		cout<<"j- Get temperature setpoints\n";
 		cout<<"w- Set temperature setpoints\n";
 		cout<<"u- Customer Override\n";
-		cout<<"v- Enable advanced load up capability\n";
-		cout<<"x- Disable advanced load up capability\n";
+		cout<<"v- Set a capability bit (0-8)\n";
+		cout<<"x- Clear a capability bit (0-8)\n";
 		cout<<"z- Quit and return operation to normal\n";
         cout<<"q- Quit\n";
         cout<<"enter choice: ";
@@ -1389,8 +1395,27 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 			
 			case 'v':
 			case 'x':
-				setAdvancedLoadUpCapability(*device, c == 'v');
+			{
+				if (commandInput.size() != 1)
+				{
+					cout << "Enter v or x alone to select a capability bit." << endl;
+					break;
+				}
+				const bool enabled = c == 'v';
+				cout << "Select one capability bit to " << (enabled ? "SET" : "CLEAR") << endl;
+				for (size_t i = 0; i < capabilityNames.size(); ++i)
+					cout << "  " << i << " - " << capabilityNames[i] << '\n';
+				cout << "Enter bit number 0-8 (blank cancels): ";
+				string selection;
+				if (!readCommand(ucm.restart, selection, true)) { shutdown = true; break; }
+				if (selection.size() != 1 || selection[0] < '0' || selection[0] > '8')
+				{
+					cout << "Capability change cancelled. No request sent." << endl;
+					break;
+				}
+				setCapabilityBit(*device, static_cast<unsigned char>(selection[0] - '0'), enabled);
 				break;
+			}
 			
 			case 'b':
 				TemperatureReadbacks().pair(*device, TemperatureCheck(TemperatureCheck::Clock::now(), "manual", ""));
