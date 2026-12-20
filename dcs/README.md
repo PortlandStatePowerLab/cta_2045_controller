@@ -622,5 +622,9 @@ The recording thread flushes each row and drains on normal shutdown.
 An abrupt exit can lose queued records. File errors or queue exhaustion are
 reported on standard error and stop frame recording while control continues.
 Check the controller log for recording errors before relying on a trace.
+If the 4,096-frame queue fills, the writer stops accepting frames and
+drains queued records while writes still succeed. A write failure drops
+the remaining queue. Recording does not restart automatically during the
+run. Consecutive sequence numbers can therefore end before the run ends.
 The existing event, commodity, device information and selected raw payload
 files remain separate.

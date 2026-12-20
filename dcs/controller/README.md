@@ -318,6 +318,15 @@ delayed-start regression in `test/reboot_session.py` checks that an
 unacknowledged Shed is sent once, a new scheduled Outside Communication
 command succeeds after rediscovery, and a future row remains scheduled.
 
+## Checking serial recording
+
+The conformance runner captures recorder diagnostics in `cta_controller.log`.
+Search for `Cannot start serial frame recording`, `Serial frame recording failed`
+or `Serial frame recording stopped`. A command can complete successfully
+after recording stops. Compare the last recorded traffic with the final
+expected exchanges in `cta_events.csv`. A normal exit alone cannot confirm
+trace coverage.
+
 ## Receiver shutdown
 
 During shutdown or session reset, the controller signals the receiver
