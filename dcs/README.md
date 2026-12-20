@@ -153,6 +153,11 @@ Functions called on the device are non-blocking: messages are queued and process
 in order; each function call returns a future. To force your program to block 
 until the command is complete, call `get()` on the returned future.
 
+The device request queue has no fixed capacity. Callers using the library
+directly should limit the number of outstanding futures. The supplied
+controller waits for each scheduled operation before submitting the next
+one. Rediscovery tracks a single pending future separately.
+
 Each function call returns a `ResponseCode` object which indicates the success
 or failure of the function call.
 
@@ -190,7 +195,10 @@ Data Link reply after attempts one and two within the same four-attempt cap.
 No generic retry runs in the serial queue. Scheduled commands, SETs,
 grouped pricing and Wake refresh keep their existing behavior.
 The Linux pseudo-terminal test in `test/reboot_session.py` covers discovery
-failures, session restart and schedule preservation.
+failures, session restart and schedule preservation. The delayed-start case
+keeps the simulated heater silent through startup and the first complete
+Operational State poll. It uses the regular polling intervals and waits for
+the next commodity sample after recovery.
 
 ### Periodic read retries
 

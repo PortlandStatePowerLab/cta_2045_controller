@@ -82,7 +82,8 @@ def exercise_discovery(proc, port, late, schedule):
     offline = []
     seen = []
     advanced = []
-    deadline = time.monotonic() + 45
+    deadline = time.monotonic() + (110 if late else 45)
+    state_query = (1, bytes([18, 0]))
     while proc.poll() is None:
         assert time.monotonic() < deadline, seen
         ready, _, _ = select.select([port, proc.stdout], [], [], 0.2)
@@ -102,7 +103,8 @@ def exercise_discovery(proc, port, late, schedule):
                 break
             kind, payload = serial[1], bytes(serial[4:size-2])
             del serial[:size]
-            if kind == 1 and payload[0] == 18:
+            # Stay silent through all four attempts of the first state poll.
+            if (kind, payload) == state_query and offline.count(state_query) == 4:
                 online = True
             if not online:
                 offline.append((kind, payload))
@@ -122,6 +124,8 @@ def exercise_discovery(proc, port, late, schedule):
             if kind == 1 and payload == bytes([1, 0]) and not late:
                 assert seen[-2] == (2, bytes([6, 0])), seen
                 reply = basic(3, 1)
+            elif late and kind == 1 and payload == bytes([14, 1]):
+                reply = basic(3, 14)
             elif kind == 1:
                 assert payload[0] == 18, seen
                 reply = basic(19, 1)
@@ -129,6 +133,10 @@ def exercise_discovery(proc, port, late, schedule):
                 assert payload == bytes([24, 0])
                 reply = packet(3, bytes([25, 5]))
             elif kind == 2 and payload:
+                if late and payload[:2] == bytes([2, 0]):
+                    # UTC refresh follows rediscovery. Submit a fresh schedule row.
+                    with schedule.open("a") as rows:
+                        rows.write("1,o,0,after_start,,,\n")
                 if payload[:2] == bytes([12, 0]):
                     advanced.append("GET" if len(payload) == 2 else "SET")
                     assert advanced in (["SET"], ["SET", "GET"]), advanced
@@ -148,7 +156,7 @@ def exercise_discovery(proc, port, late, schedule):
                 else:
                     reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
             os.write(port, bytes([6, 0]) + reply)
-            if (late and (2, bytes([3, 3])) in seen and (2, bytes([2, 0])) in seen) or (
+            if (late and seen.count(state_query) >= 2 and (2, bytes([3, 4])) in seen) or (
                 not late and advanced == ["SET", "GET"] and seen.count((1, bytes([18, 0]))) == 2
                 and seen.count((2, bytes([3, 4]))) == 2
             ):
@@ -161,7 +169,12 @@ def exercise_discovery(proc, port, late, schedule):
         assert seen.count((1, bytes([1, 0]))) == 1
     if late:
         assert offline == ([(3, b"")] * 4 + [(3, bytes([24, 0]))] * 4 +
-                           [(2, b"")] * 4), offline
+                           [(2, b"")] * 4 + [(1, bytes([1, 0]))] + [state_query] * 4), offline
+        assert seen[:5] == [state_query, (3, b""), (3, bytes([24, 0])),
+                            (2, b""), (2, bytes([1, 1]))], seen
+        for expected in [(2, bytes([3, 3])), (1, bytes([14, 1])),
+                         (2, bytes([6, 0])), (2, bytes([3, 4]))]:
+            assert seen.count(expected) == 1, seen
     assert seen.count((2, bytes([1, 1]))) == (1 if late else 2), seen
     for expected in [(3, b""), (3, bytes([24, 0])), (2, b""), (2, bytes([2, 0]))]:
         assert seen.count(expected) == 1, seen
@@ -445,7 +458,9 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
         original = "time,command,argument,event_id,value,units,efficiency\n4102444800,s,1,future,,,\n"
         schedule.write_text(original + "1,a,10,advanced1,20,0,\n")
         for late in (False, True):
-            env["CTA_COMMODITY_LOG_PATH"] = str(work / "measurements.csv")
+            if late:
+                schedule.write_text(original + "1,s,0,offline_shed,,,\n")
+            env["CTA_COMMODITY_LOG_PATH"] = str(work / ("late_samples.csv" if late else "measurements.csv"))
             path = work / ("late.csv" if late else "information.csv")
             env["CTA_EVENT_LOG_PATH"] = str(path)
             with subprocess.Popen([work / "controller", "--schedule", "--outside-comm=manual",
@@ -479,7 +494,15 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
         for line in retries:
             delay = int(line.split("delay_ms=")[1].split(",")[0].strip('"'))
             assert 100 <= delay <= 2000, line
-        assert ",rediscovery_completed,internal,rediscovery,success," in events
+        assert events.count(",rediscovery_completed,internal,rediscovery,success,") == 1
+        assert events.count(",offline_shed,command_completed,outbound,shed,no_ack_received,") == 1
+        with (work / "late.csv").open(newline="") as log:
+            results = [row["result"] for row in csv.DictReader(log)
+                       if row["event_id"] == "after_start" and row["event"] == "command_completed"]
+        assert results == ["ok"], results
+        rows = (work / "late_samples.csv").read_text().splitlines()
+        assert len(rows) == 2 and rows[1].endswith(",1"), rows
+        print("PASS: delayed startup, no Shed replay, fresh scheduled command and resumed measurement")
         assert ",session_reset," not in events and schedule.read_text() == original
         print("PASS: automatic rediscovery and schedule preservation")
     os.close(master)

@@ -77,6 +77,13 @@ Check `cta_events.csv` for these events after an interruption.
 The original schedule archives remain unchanged. Loading an archive into
 the live schedule makes its rows eligible again.
 
+The controller reads the schedule into memory for each pass and dispatches
+due rows in file order, waiting for each result. A burst of overdue rows
+can delay later commands and periodic polls while earlier exchanges time
+out. Each row stays in the live schedule until claimed. Separate due rows
+are eligible even if an earlier command failed. Compare the scheduled
+times and event IDs with `cta_events.csv` when investigating delays.
+
 ## Scheduled command outcomes
 
 `DISPATCHING` in the console log means a schedule row is due. Follow its
@@ -303,6 +310,13 @@ Filter `cta_events.csv` on source `rediscovery` to see attempts and results.
 No heater reboot, port reopening, schedule rewriting or replay of earlier
 commands is performed by rediscovery. The normal scheduler still dispatches
 due rows. Check the event log for missed or unsuccessful test commands.
+
+For a slow-starting heater, check for `rediscovery_completed` in
+`cta_events.csv` and then confirm a fresh commodity row with an operational
+state. A successful discovery does not confirm earlier commands. The
+delayed-start regression in `test/reboot_session.py` checks that an
+unacknowledged Shed is sent once, a new scheduled Outside Communication
+command succeeds after rediscovery, and a future row remains scheduled.
 
 ## Receiver shutdown
 
