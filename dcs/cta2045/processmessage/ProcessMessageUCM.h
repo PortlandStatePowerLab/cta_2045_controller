@@ -133,6 +133,8 @@ public:
 	}
 	virtual void processBasicMessage(ILinkLayerCommSend *linkLayer, cea2045Basic *basic);
 	void portChanged(PortState state) override { m_ucm->portChanged(state); }
+	unsigned recoveryGeneration() const override { return m_ucm->recoveryGeneration(); }
+	void invalidateCapabilities() override { m_ucm->invalidateCapabilities(); }
 	bool takeSilenceReset() override { return m_ucm->takeSilenceReset(); }
 	void observeCommunication(CommunicationSignal signal) override
 	{

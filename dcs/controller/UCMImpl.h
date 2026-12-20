@@ -42,6 +42,7 @@ private:
     string m_startupSetpoints = ",not_requested,,,,";
     bool m_collectStartupSetpoints = true;
     int m_offsetSupport = -1;
+    unsigned m_offsetRevision = 0;
     void savePublicDeviceInfo();
     void captureStartupSetpoints(unsigned char code, unsigned short deviceType,
         unsigned char units, unsigned short first, const string& second);
@@ -54,19 +55,23 @@ public:
 	void portChanged(PortState state) override;
 	unsigned resetGeneration() const { return peerResets.load(); }
 	virtual CommunicationHealth::Time communicationTime() const { return CommunicationHealth::Clock::now(); }
-    int offsetSupport()
+    int offsetSupport(unsigned* revision = nullptr)
     {
         lock_guard<mutex> guard(m_startupInfoMutex);
+        if (revision) *revision = m_offsetRevision;
         return m_offsetSupport;
     }
     void finishStartupSetpoints(const string& status);
 	virtual ~UCMImpl();
 
 	void finishCommunication() const { m_health.finish(communicationTime()); }
-	unsigned recoveryGeneration() const { return m_health.recoveryGeneration(); }
+	unsigned recoveryGeneration() const override { return m_health.recoveryGeneration(); }
+	void invalidateCapabilities() override;
 	void observeCommunication(cea2045::CommunicationSignal signal) override
 	{
+		const unsigned before = recoveryGeneration();
 		m_health.observe(signal, communicationTime());
+		if (before != recoveryGeneration()) invalidateCapabilities();
 	}
 	virtual bool isMessageTypeSupported(cea2045::MessageTypeCode messageType);
 	virtual cea2045::MaxPayloadLengthCode getMaxPayload();

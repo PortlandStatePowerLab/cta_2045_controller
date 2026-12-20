@@ -413,7 +413,7 @@ static void checkSilenceReset()
     };
     Bytes info{1, 129, 0};
     info.resize(16, 0);
-    info[14] = 8;
+    info[14] = 0x48;
     exchange(device.intermediateGetDeviceInformation(), info);
     assert(ucm.offsetSupport() == 1);
     Bytes reading{6, 128, 0, 7};
@@ -428,6 +428,9 @@ static void checkSilenceReset()
     ucm.now += milliseconds(1);
     device.recvOne(buffer);
     assert(ucm.checks == 1 && ucm.resetGeneration() == 1 && ucm.offsetSupport() == -1);
+    auto advanced = device.intermediateGetAdvancedLoadUp();
+    device.processNextRequest();
+    assert(advanced.get().responesCode == ResponseCode::CAPABILITY_UNKNOWN && port.sent.empty());
     assert(ucm.grid.paused() && !ucm.restart && !ucm.stopService);
     ucm.now += minutes(30);
     auto blocked = device.intermediateGetCommodity();
@@ -542,6 +545,10 @@ static void checkSerialRecovery()
     device.recvOne(buffer);
     assert(ucm.recoveryGeneration() == 1);
     assert(read(second, bytes, sizeof(bytes)) < 0 && errno == EAGAIN);
+    assert(ucm.offsetSupport() == -1);
+    auto advanced = device.intermediateGetAdvancedLoadUp();
+    device.processNextRequest();
+    assert(advanced.get().responesCode == ResponseCode::CAPABILITY_UNKNOWN);
     auto blocked = device.intermediateGetCommodity();
     device.processNextRequest();
     assert(blocked.get().responesCode == ResponseCode::PAYLOAD_NOT_NEGOTIATED);
@@ -654,7 +661,8 @@ static void checkRediscovery()
     information.insert(information.end(), late.begin(), late.end());
     Bytes values{1, 129, 0};
     values.resize(16, 0);
-    values[14] = 8;
+    values[13] = 1;
+    values[14] = 0x4A;
     auto info = makeFrame(8, 2, values);
     information.insert(information.end(), info.begin(), info.end());
     pump(makeFrame(8, 2, {1, 1}), information);
@@ -666,12 +674,97 @@ static void checkRediscovery()
     assert(port.sent.empty());
     assert(!recovery.poll(device, 1, start + minutes(11)));
     pump(probe, {0x15, 6});
+    assert(ucm.offsetSupport() == -1);
+    auto blocked = device.intermediateGetAdvancedLoadUp();
+    port.sent.clear();
+    device.processNextRequest();
+    assert(blocked.get().responesCode == ResponseCode::CAPABILITY_UNKNOWN && port.sent.empty());
     assert(!recovery.poll(device, 1, start + minutes(11) + seconds(1)));
     assert(!recovery.poll(device, 1, start + minutes(20)));
     port.sent.clear();
     device.processNextRequest();
     assert(port.sent.empty());
     setenv("CTA_EVENT_LOG_PATH", "basic_events.csv", 1);
+    unsetenv("CTA_DEVICE_INFO_LOG_PATH");
+}
+
+static void checkCapabilityRefresh()
+{
+    using Signal = CommunicationSignal;
+    setenv("CTA_DEVICE_INFO_LOG_PATH", "refresh_info.csv", 1);
+    struct RecoveringPort : RecordingPort {
+        RecoveringPort() : RecordingPort({}, false) {}
+        PortState state = PortState::Ready;
+        PortState servicePort() override { return state; }
+    } port;
+    LinkLayerCommImpl transport(&port);
+    UCMImpl ucm;
+    ProcessMessageUCM processor(&ucm);
+    CEA2045DeviceUCM device(&transport, &processor);
+    negotiatePayload(device, port);
+    const auto refresh = [&](unsigned char bits) {
+        Bytes info(16, 0);
+        info[0] = 1;
+        info[1] = 0x81;
+        info[13] = 1;
+        info[14] = bits;
+        const auto frame = makeFrame(8, 2, info);
+        port.replyOnSend = {6, 0};
+        port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
+        auto request = device.intermediateGetDeviceInformation();
+        device.processNextRequest();
+        assert(request.get().responesCode == ResponseCode::OK);
+        assert(ucm.offsetSupport() == ((bits & 8) != 0));
+    };
+    const auto unknown = [&]() {
+        assert(ucm.offsetSupport() == -1);
+        port.sent.clear();
+        auto advanced = device.intermediateSetAdvancedLoadUp(10, 1, 0);
+        auto tier = device.intermediateGetTier();
+        auto efficiency = device.intermediateGetSgdEfficiencyLevel();
+        for (auto* result : {&advanced, &tier, &efficiency}) {
+            device.processNextRequest();
+            assert(result->get().responesCode == ResponseCode::CAPABILITY_UNKNOWN);
+        }
+        assert(port.sent.empty());
+    };
+    refresh(0x4A);
+    ucm.observeCommunication(Signal::NoAck);
+    ucm.observeCommunication(Signal::LinkAck);
+    assert(ucm.offsetSupport() == 1);
+    ucm.observeCommunication(Signal::NoAck);
+    ucm.observeCommunication(Signal::NoAck);
+    ucm.observeCommunication(Signal::LinkAck);
+    unknown(); // Before the scheduler can start its first recovery probe.
+    refresh(0);
+    auto clear = device.intermediateGetAdvancedLoadUp();
+    device.processNextRequest();
+    assert(clear.get().responesCode == ResponseCode::CAPABILITY_UNSUPPORTED);
+    port.replyOnSend = {6, 0};
+    auto missing = device.intermediateGetDeviceInformation();
+    device.processNextRequest();
+    assert(missing.get().responesCode == ResponseCode::TIMEOUT);
+    unknown();
+    refresh(0x4A);
+    auto probe = device.querySuportDataLinkMessages();
+    device.processNextRequest();
+    assert(probe.get().responesCode == ResponseCode::NO_ACK_RECEIVED);
+    unknown();
+    refresh(0x4A);
+    negotiatePayload(device, port);
+    unknown();
+    refresh(0x4A);
+    ReceiveBuffer buffer(512);
+    port.state = PortState::Disconnected;
+    device.recvOne(buffer);
+    assert(ucm.offsetSupport() == -1);
+    port.state = PortState::Reopened;
+    device.recvOne(buffer);
+    unknown();
+    port.state = PortState::Ready;
+    negotiatePayload(device, port);
+    refresh(0);
+    assert(ucm.offsetSupport() == 0);
     unsetenv("CTA_DEVICE_INFO_LOG_PATH");
 }
 
@@ -2205,6 +2298,17 @@ static void checkTemperatureReadbacks()
         dev.requests.clear();
         reads.pair(dev, job);
         assert(dev.requests == (capability == 0 ? std::vector<int>{-2} : std::vector<int>{-2, -1}));
+        ucm.invalidateCapabilities();
+        dev.requests.clear();
+        reads.pair(dev, job);
+        assert(dev.requests == std::vector<int>{-2});
+        dev.requests.clear();
+        TemperatureReadbacks().pair(dev, job);
+        assert(dev.requests == (std::vector<int>{-2, -1}));
+        dev.requests.clear();
+        reads.rediscovered(ucm); // Legacy peer without Device Information.
+        reads.runDue(dev);
+        assert(dev.requests == (std::vector<int>{-2, -1}));
     }
     TemperatureDevice dev;
     TemperatureCheck verify(start, "post_command", "offset1");
@@ -2754,6 +2858,7 @@ int main()
     checkReceiverShutdown();
     checkSerialRecovery();
     checkRediscovery();
+    checkCapabilityRefresh();
     checkCommodityDiscovery();
     checkCommodityReads();
     checkFrameLog();

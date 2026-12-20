@@ -72,21 +72,39 @@ void TemperatureReadbacks::runDue(ICEA2045DeviceUCM& dev)
     if (take(check, Clock::now())) pair(dev, check);
 }
 
+bool TemperatureReadbacks::offsetEnabled() const
+{
+    if (!offsets || !peer) return offsets;
+    unsigned current;
+    peer->offsetSupport(&current);
+    return current == offsetRevision;
+}
+
+void TemperatureReadbacks::rediscovered(UCMImpl& ucm)
+{
+    peer = &ucm;
+    setpoints = true;
+    offsets = ucm.offsetSupport(&offsetRevision) != 0;
+    lock_guard<std::mutex> guard(mutex);
+    pending.emplace_back(Clock::now(), "rediscovery", "");
+}
+
 void TemperatureReadbacks::baseline(ICEA2045DeviceUCM& dev, UCMImpl& ucm)
 {
     TemperatureCheck check(Clock::now(), "startup_baseline", "");
-    const int capability = ucm.offsetSupport();
+    peer = &ucm;
+    const int capability = ucm.offsetSupport(&offsetRevision);
     offsets = capability != 0;
     ucm.finishStartupSetpoints(query(dev, check, true));
-    if (!offsets) return;
+    if (!offsetEnabled()) return;
     const auto current = query(dev, check, false);
     if (capability < 0 && current != "success") offsets = false;
-    if (offsets && capability == 1)
+    if (offsetEnabled() && capability == 1)
     {
         check.target = SHED;
         check.source = "startup_shed_offset";
         query(dev, check, false);
-        if (!offsets) return;
+        if (!offsetEnabled()) return;
         check.target = CPP;
         check.source = "startup_cpp_offset";
         query(dev, check, false);
@@ -96,7 +114,7 @@ void TemperatureReadbacks::baseline(ICEA2045DeviceUCM& dev, UCMImpl& ucm)
 void TemperatureReadbacks::pair(ICEA2045DeviceUCM& dev, const TemperatureCheck& check)
 {
     if (setpoints) query(dev, check, true);
-    if (offsets) query(dev, check, false);
+    if (offsetEnabled()) query(dev, check, false);
 }
 
 string TemperatureReadbacks::query(ICEA2045DeviceUCM& dev, const TemperatureCheck& check, bool sp)

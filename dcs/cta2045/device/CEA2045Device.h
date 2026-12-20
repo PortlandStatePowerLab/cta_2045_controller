@@ -145,10 +145,14 @@ private:
 	Support m_intermediateSupport = Support::Unknown;
 	std::uint32_t m_capabilities = 0;
 	std::uint32_t m_knownCapabilities = 0;
+	unsigned m_capabilityGeneration = 0;
+	void invalidateCapabilities();
 	Support capabilitySupport(unsigned bit) const
 	{
 		const auto mask = std::uint32_t{1} << bit;
-		if (!(m_knownCapabilities & mask)) return Support::Unknown;
+		if (!(m_knownCapabilities & mask) ||
+		    m_capabilityGeneration != m_processMessage->recoveryGeneration())
+			return Support::Unknown;
 		return (m_capabilities & mask) ? Support::Supported : Support::Unsupported;
 	}
 	unsigned int m_peerMaxPayloadBytes = 0;

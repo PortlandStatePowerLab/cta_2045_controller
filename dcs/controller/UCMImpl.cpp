@@ -401,12 +401,16 @@ bool UCMImpl::takeSilenceReset()
 	return true;
 }
 
+void UCMImpl::invalidateCapabilities()
+{
+	lock_guard<mutex> guard(m_startupInfoMutex);
+	m_offsetSupport = -1;
+	++m_offsetRevision;
+}
+
 void UCMImpl::invalidatePeer()
 {
-	{
-		lock_guard<mutex> guard(m_startupInfoMutex);
-		m_offsetSupport = -1;
-	}
+	invalidateCapabilities();
 	{
 		// Never pair a pre-outage sample with a post-outage operating state.
 		lock_guard<mutex> guard(m_commodityLogMutex);
@@ -638,6 +642,7 @@ void UCMImpl::processDeviceInfoResponse(cea2045::cea2045DeviceInfoResponse* mess
 
     lock_guard<mutex> guard(m_startupInfoMutex);
     m_offsetSupport = hasCapability && responseCode == 0 ? ((message->capability[3] & 8) != 0) : -1;
+    ++m_offsetRevision;
     ostringstream publicOut;
     const char* equipmentId = std::getenv("CTA_EQUIPMENT_ID");
     publicOut << "timestamp_pacific,equipment_id,opcode1,opcode2,response_code,response_name,"

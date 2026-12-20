@@ -292,6 +292,21 @@ return can start an attempt immediately. Further attempts wait at least
 one minute after completion. A single brief missed ACK does not by itself
 trigger rediscovery.
 
+On a qualifying return of contact, the controller stops using the previous
+bitmap before the next gated command, even during a retry delay. Starting
+either support probe, maximum payload negotiation or a Device Information
+refresh also invalidates the bitmap. An unanswered or rejected first probe
+cannot leave Tier, Efficiency or Advanced Load Up enabled. A single brief
+missed ACK on an ordinary command preserves existing capability decisions.
+
+Automatic Temperature Offset checks stop using the old discovery result
+during recovery. SetPoint observations can still proceed. When Intermediate
+service returns, a clear bit 3 suppresses automatic Offset reads, while an
+unavailable Device Information reply permits the legacy current-offset
+probe. Manual offset requests remain available subject to normal protocol
+negotiation. Device Information CSVs record observations and are never
+used to restore transmission permissions.
+
 While awake, the loop queues one request at a time after scheduled work
 and normal polling. It checks Data Link support, negotiates maximum
 payload, checks Intermediate DR support and requests Device Information.

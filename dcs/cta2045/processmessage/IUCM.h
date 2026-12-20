@@ -133,6 +133,8 @@ public:
 	virtual void processDeviceInfoResponse(cea2045DeviceInfoResponse *message) = 0;
 	virtual void processSetCapabilityBitmapResponse(cea2045IntermediateResponse *) {}
 	virtual void portChanged(PortState) {}
+	virtual unsigned recoveryGeneration() const { return 0; }
+	virtual void invalidateCapabilities() {}
 	virtual bool takeSilenceReset() { return false; }
 	virtual void observeCommunication(CommunicationSignal) {}
 	virtual void processIndividualCommodity(cea2045CommodityResponse*, int) {}

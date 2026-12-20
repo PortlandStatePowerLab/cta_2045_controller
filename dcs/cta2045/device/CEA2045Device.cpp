@@ -177,10 +177,16 @@ static void observeLinkFrame(IProcessMessage* processor, cea2045MessageHeader* h
 		processor->observeCommunication(CommunicationSignal::LinkAck);
 }
 
+void CEA2045Device::invalidateCapabilities()
+{
+	m_knownCapabilities = 0;
+	if (m_processMessage) m_processMessage->invalidateCapabilities();
+}
+
 void CEA2045Device::resetNegotiation()
 {
 	m_dataLinkSupport = m_intermediateSupport = Support::Unknown;
-	m_knownCapabilities = 0;
+	invalidateCapabilities();
 	m_peerMaxPayloadBytes = 0;
 }
 
@@ -447,6 +453,7 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 			for (unsigned i = 11; i <= 14; ++i)
 				m_capabilities = (m_capabilities << 8) | payload[i];
 			m_knownCapabilities = UINT32_MAX;
+			m_capabilityGeneration = m_processMessage->recoveryGeneration();
 		}
 		if (valid && (getEfficiency || getTier))
 		{
@@ -749,12 +756,15 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 		return;
 	}
 
-	// A new negotiation invalidates any previous limit, even if the query times out.
-	if (request->getMessageCode() == MessageCode::MAX_PAYLOAD_REQUEST)
-	{
+	// Rediscovery can stop at the first probe. Do not keep old feature
+	// permissions until the payload query or a successful reply.
+	const auto code = request->getMessageCode();
+	if (code == MessageCode::SUPPORT_DATALINK_MESSAGES ||
+	    code == MessageCode::SUPPORT_INTERMEDIATE_MESSAGES ||
+	    code == MessageCode::MAX_PAYLOAD_REQUEST || code == MessageCode::DEVICE_INFORMATION_REQUEST)
+		invalidateCapabilities();
+	if (code == MessageCode::MAX_PAYLOAD_REQUEST)
 		m_peerMaxPayloadBytes = 0;
-		m_knownCapabilities = 0;
-	}
 
 	if (request->getNumBytes() >= static_cast<int>(sizeof(cea2045MessageHeader)))
 	{
@@ -766,7 +776,6 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 			request->setResponseCode(ResponseCode::MESSAGE_TYPE_UNSUPPORTED);
 			return;
 		}
-		const auto code = request->getMessageCode();
 		Support capability = Support::Supported;
 		if (code == MessageCode::GET_SGD_EFFICIENCY_LEVEL || code == MessageCode::SET_SGD_EFFICIENCY_LEVEL)
 			capability = capabilitySupport(8);
@@ -796,13 +805,12 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 		}
 	}
 
-	// A failed refresh or an uncertain bitmap write must not leave stale permission.
-	if (request->getMessageCode() == MessageCode::DEVICE_INFORMATION_REQUEST)
-		m_knownCapabilities = 0;
-	if (request->getMessageCode() == MessageCode::SET_CAPABILITY_BIT_REQUEST)
+	// An uncertain bitmap write must not leave stale permission.
+	if (code == MessageCode::SET_CAPABILITY_BIT_REQUEST)
 	{
 		const unsigned bit = request->getBuffer()[sizeof(cea2045MessageHeader) + 2];
 		if (bit < 32) m_knownCapabilities &= ~(std::uint32_t{1} << bit);
+		if (bit == 3) m_processMessage->invalidateCapabilities();
 	}
 
 	if (auto *group = dynamic_cast<RelativePriceGroup *>(request.get()))

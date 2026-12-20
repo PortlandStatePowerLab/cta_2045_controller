@@ -1040,6 +1040,8 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 			break;
 	}
 
+    // A recovery during baseline reads still needs a new discovery cycle.
+    const unsigned discoveryGeneration = ucm.recoveryGeneration();
     TemperatureReadbacks temperatures;
     temperatures.baseline(*device, ucm);
 
@@ -1048,7 +1050,7 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 			  << (scheduleEnabled ? "enabled" : "disabled");
 	LOG(INFO) << "outside communication mode is "
 		<< (automaticOutsideComm ? "auto (4-minute refresh)" : "manual");
-	Rediscovery rediscovery(ucm.recoveryGeneration(), startupRetry ||
+	Rediscovery rediscovery(discoveryGeneration, startupRetry ||
 		Rediscovery::temporary(deviceInfoResult.responesCode));
 	SimpleTimeSyncSchedule simpleSync(hourlySimpleSync);
 	std::thread commodity([&] {
@@ -1942,7 +1944,7 @@ void commodity_service_loop(UCMImpl& ucm, Rediscovery& rediscovery, TemperatureR
         if (!stop && !grid.paused() && rediscovery.poll(*dev, ucm.recoveryGeneration()))
         {
             presentTemperatureNotImplemented = false;
-            temperatures.rediscovered(ucm.offsetSupport());
+            temperatures.rediscovered(ucm);
             nextUtcSync = chrono::steady_clock::now();
             if (automaticOutsideComm) nextOutsideComm = chrono::steady_clock::now();
         }

@@ -525,6 +525,13 @@ checks the matched Device Information bitmap at dispatch for interactive,
 scheduled, verification and Wake requests. Basic Load Up remains available
 independently of bit 6. See controller/README.md for bitmap write behavior.
 
+Capability decisions expire on a qualifying return of communication, even
+while the scheduler is waiting to retry discovery. A new discovery probe,
+payload negotiation or Device Information request also clears the old
+bitmap. A failed refresh leaves support unknown. Only a matched successful
+Device Information reply can restore the Tier, Efficiency and Advanced
+Load Up permissions.
+
 Look for `get_sgd_efficiency_level` and `set_sgd_efficiency_level` in
 `cta_events.csv`. The argument column contains the returned GET level or
 requested SET level. The raw reply label is `sgd_efficiency_level_reply`.

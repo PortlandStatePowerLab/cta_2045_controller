@@ -123,6 +123,8 @@ public:
 	virtual ~IProcessMessage() {};
 
 	virtual void portChanged(PortState) {}
+	virtual unsigned recoveryGeneration() const { return 0; }
+	virtual void invalidateCapabilities() {}
 	virtual bool takeSilenceReset() { return false; }
 	virtual void observeCommunication(CommunicationSignal) {}
 	virtual void processMatchedOperationalState(unsigned char) {}
