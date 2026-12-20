@@ -400,6 +400,9 @@ normal cooldown and Sleep handling. Check `communication_restored` and
 
 From the `dcs` directory, use `make run` for interactive operation without a
 schedule, or `make test` to create and process the standalone test schedule.
+Use `make controller` to compile without opening the serial port. For a
+clean build with warnings treated as errors, see the
+[build instructions](../README.md#build-instructions).
 
 Menu option `p` sends Basic Request for Power Level (`0x06`). Enter
 `absorb 50` or `produce 50`, using a whole percentage from 0 to 100.

@@ -175,6 +175,7 @@ const char* messageCodeName(cea2045::MessageCode code)
 		return "shed";
 	case cea2045::MessageCode::BASIC_PENDING_EVENT_TIME_REQUEST: return "pending_event_time";
 	case cea2045::MessageCode::BASIC_PENDING_EVENT_TYPE_REQUEST: return "pending_event_type";
+	case cea2045::MessageCode::BASIC_REBOOT_REQUEST: return "reboot";
 	case cea2045::MessageCode::BASIC_SIMPLE_TIME_SYNC_REQUEST: return "simple_time_sync";
 	case cea2045::MessageCode::BASIC_GRID_GUIDANCE_REQUEST: return "grid_guidance";
 	case cea2045::MessageCode::BASIC_GRID_EMERGENCY_REQUEST:
@@ -276,6 +277,7 @@ std::string messageCodeOpcode1(cea2045::MessageCode code)
 	case cea2045::MessageCode::BASIC_GRID_GUIDANCE_REQUEST: return "12";
 	case cea2045::MessageCode::BASIC_PENDING_EVENT_TIME_REQUEST: return "24";
 	case cea2045::MessageCode::BASIC_PENDING_EVENT_TYPE_REQUEST: return "25";
+	case cea2045::MessageCode::BASIC_REBOOT_REQUEST: return "26";
 	case cea2045::MessageCode::BASIC_SIMPLE_TIME_SYNC_REQUEST: return "22";
 	case cea2045::MessageCode::BASIC_LOAD_UP_REQUEST: return "23";
 	case cea2045::MessageCode::BASIC_OUTSIDE_COMM_CONNECTION_STATUS_MESSAGE: return "14";

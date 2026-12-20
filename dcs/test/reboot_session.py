@@ -553,7 +553,7 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
 }
 """)
         files.extend(p for p in (root / "controller").glob("*.cpp") if p.name != "main.cpp")
-        subprocess.run(["g++", "-std=c++11", "-pthread", "-Wno-deprecated-declarations",
+        subprocess.run(["g++", "-std=c++11", "-pthread",
                         "-I", root, "-I", root / "third_party", "-I", root / "controller",
                         main_cpp, *files, fault, "-Wl,--wrap=rename", "-o", work / "controller"], cwd=work, check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CTA_")}
@@ -570,6 +570,7 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
                 if proc.poll() is None:
                     proc.kill()
         startup = (work / "events.csv").read_text()
+        assert startup.count(",link_ack,inbound,reboot,ack,,link_layer,26,") == 1
         assert startup.count(",session_reset,") == 2
         assert startup.count(",discovery_retry,") == 2
         assert (work / "events.csv").read_text().count(",communication_summary,") == 3

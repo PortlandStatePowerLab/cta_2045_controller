@@ -4,6 +4,7 @@
 #include "UCMImpl.h"
 #include <cta2045/device/ICEA2045DeviceUCM.h>
 #include <algorithm>
+#include <utility>
 
 using namespace cea2045;
 using namespace std;
@@ -24,6 +25,12 @@ unsigned TemperatureReadbacks::durationSeconds(char command, unsigned arg)
     return 0;
 }
 
+// Caller holds mutex. Take ownership before growing the vector.
+void TemperatureReadbacks::enqueue(TemperatureCheck check)
+{
+    pending.push_back(PendingCheck(new TemperatureCheck(std::move(check))));
+}
+
 void TemperatureReadbacks::command(const ResponseCodes& result, char cmd, unsigned arg,
     const string& id, Clock::time_point now)
 {
@@ -31,37 +38,37 @@ void TemperatureReadbacks::command(const ResponseCodes& result, char cmd, unsign
     lock_guard<std::mutex> guard(mutex);
     // Replacement events cancel the old observation and its predicted recovery.
     // Independent SET verification remains pending until termination.
-    pending.erase(remove_if(pending.begin(), pending.end(), [cmd](const TemperatureCheck& c) {
-        return cmd == 'e' || (c.first < 0 && c.offset < 0);
+    pending.erase(remove_if(pending.begin(), pending.end(), [cmd](const PendingCheck& c) {
+        return cmd == 'e' || (c->first < 0 && c->offset < 0);
     }), pending.end());
     const auto due = now + chrono::seconds(30);
-    pending.emplace_back(due, cmd == 'e' ? "post_run_normal" :
-        cmd == 'Y' ? "post_termination" : "post_command", id);
+    enqueue({due, cmd == 'e' ? "post_run_normal" :
+        cmd == 'Y' ? "post_termination" : "post_command", id});
     const unsigned duration = durationSeconds(cmd, arg);
     if (duration)
-        pending.emplace_back(due + chrono::seconds(duration), "event_expiration", id);
+        enqueue({due + chrono::seconds(duration), "event_expiration", id});
 }
 
 void TemperatureReadbacks::configuration(const ResponseCodes& result, TemperatureCheck check)
 {
     if (!accepted(result) || !result.hasIntermediateResponseCode) return;
     lock_guard<std::mutex> guard(mutex);
-    pending.erase(remove_if(pending.begin(), pending.end(), [&](const TemperatureCheck& old) {
-        return (check.first >= 0 && old.first >= 0) ||
-            (check.offset >= 0 && old.offset >= 0 && check.target == old.target);
+    pending.erase(remove_if(pending.begin(), pending.end(), [&](const PendingCheck& old) {
+        return (check.first >= 0 && old->first >= 0) ||
+            (check.offset >= 0 && old->offset >= 0 && check.target == old->target);
     }), pending.end());
     check.due += chrono::seconds(30);
-    pending.push_back(check);
+    enqueue(std::move(check));
 }
 
 bool TemperatureReadbacks::take(TemperatureCheck& check, Clock::time_point now)
 {
     lock_guard<std::mutex> guard(mutex);
-    auto it = min_element(pending.begin(), pending.end(), [](const TemperatureCheck& a, const TemperatureCheck& b) {
-        return a.due < b.due;
+    auto it = min_element(pending.begin(), pending.end(), [](const PendingCheck& a, const PendingCheck& b) {
+        return a->due < b->due;
     });
-    if (it == pending.end() || it->due > now) return false;
-    check = *it;
+    if (it == pending.end() || (*it)->due > now) return false;
+    check = std::move(**it);
     pending.erase(it);
     return true;
 }
@@ -93,7 +100,7 @@ void TemperatureReadbacks::rediscovered(UCMImpl& ucm)
     setpoints = true;
     offsets = ucm.offsetSupport(&offsetRevision) != 0;
     lock_guard<std::mutex> guard(mutex);
-    pending.emplace_back(Clock::now(), "rediscovery", "");
+    enqueue({Clock::now(), "rediscovery", ""});
 }
 
 void TemperatureReadbacks::baseline(ICEA2045DeviceUCM& dev, UCMImpl& ucm)

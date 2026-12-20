@@ -2291,6 +2291,23 @@ static void checkTemperatureReadbacks()
     assert(!plan.take(job, start + Seconds(119)));
     assert(plan.take(job, start + Seconds(120)) && job.eventId == "normal" && job.source == "post_run_normal");
     assert(!plan.take(job, start + Seconds(600)));
+    // Replacing one offset leaves other targets in insertion order at equal deadlines.
+    auto configured = accepted;
+    configured.hasIntermediateResponseCode = true;
+    TemperatureCheck offset(start, "configuration", "old");
+    offset.offset = 4;
+    offset.target = SHED;
+    plan.configuration(configured, offset);
+    offset.target = CPP;
+    offset.eventId = "independent";
+    plan.configuration(configured, offset);
+    offset.target = SHED;
+    offset.eventId = "replacement";
+    plan.configuration(configured, offset);
+    plan.command(accepted, 's', 0, "load", start);
+    for (const auto* id : {"independent", "replacement", "load"})
+        assert(plan.take(job, start + Seconds(30)) && job.eventId == id);
+    assert(!plan.take(job, start + Seconds(600)));
     assert(TemperatureReadbacks::durationSeconds('s', 0) == 0);
     assert(TemperatureReadbacks::durationSeconds('l', 255) == 0);
     assert(TemperatureReadbacks::durationSeconds('g', 254) == 129032);

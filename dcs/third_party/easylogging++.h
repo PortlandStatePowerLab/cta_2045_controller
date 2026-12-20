@@ -1255,14 +1255,16 @@ public:
     /// @brief Trims string from start
     /// @param [in,out] str String to trim
     static inline std::string& ltrim(std::string& str) {
-        str.erase(str.begin(), std::find_if(str.begin(), str.end(), std::not1(std::ptr_fun<int, int>(&std::isspace))));
+        str.erase(str.begin(), std::find_if(str.begin(), str.end(),
+            [](unsigned char c) { return !std::isspace(c); }));
         return str;
     }
 
     /// @brief Trim string from end
     /// @param [in,out] str String to trim
     static inline std::string& rtrim(std::string& str) {
-        str.erase(std::find_if(str.rbegin(), str.rend(), std::not1(std::ptr_fun<int, int>(&std::isspace))).base(), str.end());
+        str.erase(std::find_if(str.rbegin(), str.rend(),
+            [](unsigned char c) { return !std::isspace(c); }).base(), str.end());
         return str;
     }
 
@@ -4470,7 +4472,7 @@ public:
         }
         LogDispatchCallback* callback = nullptr;
         LogDispatchData data;
-        for (const std::pair<std::string, base::type::LogDispatchCallbackPtr>& h 
+        for (const auto& h
                 : ELPP->m_logDispatchCallbacks) {
             callback = h.second.get();
             if (callback != nullptr && callback->enabled()) {
@@ -5311,7 +5313,7 @@ public:
                 data.init(this);
                 data.m_formattedTimeTaken = formattedTime;
                 PerformanceTrackingCallback* callback = nullptr;
-                for (const std::pair<std::string, base::type::PerformanceTrackingCallbackPtr>& h
+                for (const auto& h
                         : ELPP->m_performanceTrackingCallbacks) {
                     callback = h.second.get();
                     if (callback != nullptr && callback->enabled()) {
@@ -5339,7 +5341,7 @@ public:
             data.m_func = func;
             data.m_formattedTimeTaken = formattedTime;
             PerformanceTrackingCallback* callback = nullptr;
-            for (const std::pair<std::string, base::type::PerformanceTrackingCallbackPtr>& h
+            for (const auto& h
                     : ELPP->m_performanceTrackingCallbacks) {
                 callback = h.second.get();
                 if (callback != nullptr && callback->enabled()) {

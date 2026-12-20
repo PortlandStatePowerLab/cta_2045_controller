@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -26,7 +27,11 @@ struct TemperatureCheck {
 class TemperatureReadbacks {
     using Clock = TemperatureCheck::Clock;
     std::mutex mutex;
-    std::vector<TemperatureCheck> pending;
+    // Keep 64-bit deadlines in stable records. On 32-bit ARM, passing iterators
+    // over the aligned records by value crosses a GCC 7.1 ABI change.
+    using PendingCheck = std::unique_ptr<TemperatureCheck>;
+    std::vector<PendingCheck> pending;
+    void enqueue(TemperatureCheck check);
     // Only the service loop performs queries after startup, until it joins at shutdown.
     bool setpoints = true, offsets = true;
     // The session owns the UCM for the lifetime of automatic readbacks.

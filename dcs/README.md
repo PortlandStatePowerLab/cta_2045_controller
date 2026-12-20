@@ -41,6 +41,16 @@ assume starting from the root of the source tree.
 Building the library generates `libcea2045.so`. Building the controller generates
 an executable named `cta2045_controller`.
 
+To check a fresh build without starting a heater session, run these commands
+from `dcs`. The separate build directory leaves the normal debug build alone.
+The project enables `-Wall` and `WERROR` treats warnings as errors. Also check
+for compiler notes, which do not fail the build.
+
+```sh
+cmake -S . -B build/check -DCMAKE_BUILD_TYPE=Debug -DCONTROLLER=ON -DWERROR=ON
+cmake --build build/check --target cta2045_controller --clean-first
+```
+
 * **Debug**
   ```
   mkdir -p build/debug
