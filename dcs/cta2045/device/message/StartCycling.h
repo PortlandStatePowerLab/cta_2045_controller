@@ -115,6 +115,14 @@ struct CyclingOptions
 	unsigned char startRandomizationMinutes = 0;
 	unsigned char endRandomizationMinutes = 0;
 	unsigned char cyclePeriodMinutes = 0; // Zero omits the field.
+
+	unsigned int payloadSize() const
+	{
+		if (cyclePeriodMinutes) return 17;
+		if (endRandomizationMinutes) return 15;
+		if (startRandomizationMinutes) return 14;
+		return 13;
+	}
 };
 
 class StartCycling : public Message

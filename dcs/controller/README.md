@@ -712,12 +712,36 @@ The command and its result are logged in `cta_events.csv`. Use lowercase
 check what the heater reports.
 
 Menu option `y` starts Autonomous Cycling at receipt, subject to any start
-randomization you request. Enter event ID, duration in minutes, and
+randomization you request. Choose the payload format first.
+
+| Choice | Format | Payload for `42 60 75` |
+| --- | --- | --- |
+| `1` | Automatic, 13, 14, 15 or 17 bytes depending on optional values | 13 bytes |
+| `2` | Legacy, both randomization fields and reserved Criticality (`FF`) | 16 bytes |
+| `3` | Full CTA-2045-B, including cycle period (default 60 minutes) | 17 bytes |
+
+Enter event ID, duration in minutes, and
 percent **load reduction**. For example, `42 60 75` requests a 60-minute
 event with 75% reduction using the default 60-minute cycle period. To use
 a 30-minute cycle with no randomization, enter `42 60 75 0 0 30`.
 The three optional fields are start randomization, end randomization,
 and cycle period, all in minutes. A supplied cycle period must be positive.
+Legacy rejects a supplied period. Entering the event fields directly at
+the format prompt preserves automatic encoding. A blank format cancels.
+
+To test the 16-byte format on WH-1, enter each line at its prompt.
+
+```text
+y
+2
+42 60 75
+```
+
+This sends `04 00 00 00 00 2A 00 00 00 00 00 3C 4B 00 00 FF`.
+Choice `3` with the same input appends `3C`. Check the application reply
+alongside `format` and `payload_length` in the command details in
+`cta_events.csv`. The controller never switches formats automatically
+after rejection. Neither choice sets the appliance clock.
 
 Use uppercase `Y` with the same event ID to terminate, for example `42`
 to stop without randomization or `42 5` to request up to five minutes of

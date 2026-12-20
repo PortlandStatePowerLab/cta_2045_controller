@@ -94,6 +94,12 @@ The following options are of special interest:
 -s runs and provides a verbose results output of each test
 
 ## Notes on using the controller
+
+Use `y` to start Autonomous Cycling. Choose `1` for automatic length,
+`2` for a fixed 16-byte legacy payload, or `3` for a 17-byte CTA-2045-B
+payload. Entering the event fields directly still selects automatic length.
+The controller logs the selected format and payload length in `cta_events.csv`.
+See [controller instructions](controller/README.md) for examples and termination.
 The controller communicates with an SGD device through a serial
 port. The best approach is to run it with the EPRI CTA-2045 simulator and test 
 cables. This section describes running the controller on

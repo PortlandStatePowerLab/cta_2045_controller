@@ -776,13 +776,16 @@ static void sendTemperatureOffset(TemperatureReadbacks& temperatures, ICEA2045De
 	}
 }
 
-static void sendCyclingCommand(TemperatureReadbacks& temperatures, ICEA2045DeviceUCM& device, const string& input, bool start)
+enum class CyclingFormat { Automatic, Legacy16, Full17 };
+
+static void sendCyclingCommand(TemperatureReadbacks& temperatures, ICEA2045DeviceUCM& device,
+	const string& input, bool start, CyclingFormat format)
 {
 	const std::array<unsigned int, 6> limits = start
 		? std::array<unsigned int, 6>{{0xffffffffu, 65535, 100, 255, 255, 255}}
 		: std::array<unsigned int, 6>{{0xffffffffu, 255, 0, 0, 0, 0}};
 	std::array<unsigned int, 6> values{};
-	const size_t maxFields = start ? 6 : 2;
+	const size_t maxFields = !start ? 2 : format == CyclingFormat::Legacy16 ? 5 : 6;
 	const size_t minFields = start ? 3 : 1;
 	istringstream fields(input);
 	string token;
@@ -800,7 +803,7 @@ static void sendCyclingCommand(TemperatureReadbacks& temperatures, ICEA2045Devic
 		}
 		values[count++] = static_cast<unsigned int>(value);
 	}
-	if (count < minFields || (start && count == maxFields && values[5] == 0))
+	if (count < minFields || (count == 6 && values[5] == 0))
 	{
 		cout << "Invalid cycling input. No command sent." << endl;
 		return;
@@ -812,14 +815,22 @@ static void sendCyclingCommand(TemperatureReadbacks& temperatures, ICEA2045Devic
 	CyclingOptions options;
 	if (start)
 	{
+		if (format == CyclingFormat::Full17 && count < 6)
+			values[5] = 60;
 		options.startRandomizationMinutes = static_cast<unsigned char>(values[3]);
 		options.endRandomizationMinutes = static_cast<unsigned char>(values[4]);
 		options.cyclePeriodMinutes = static_cast<unsigned char>(values[5]);
+		const char* name = format == CyclingFormat::Legacy16 ? "legacy" :
+			format == CyclingFormat::Full17 ? "full" : "automatic";
+		const unsigned length = format == CyclingFormat::Legacy16 ? 16 : options.payloadSize();
 		details += ", duration_minutes=" + to_string(values[1])
 			+ ", reduction_percent=" + to_string(values[2])
 			+ ", start_randomization_minutes=" + to_string(values[3])
 			+ ", end_randomization_minutes=" + to_string(values[4])
-			+ ", cycle_period_minutes=" + to_string(values[5] == 0 ? 60 : values[5]);
+			+ (format == CyclingFormat::Legacy16 ? ", cycle_period_minutes=omitted" :
+				", cycle_period_minutes=" + to_string(values[5] == 0 ? 60 : values[5]))
+			+ ", format=" + name + ", payload_length=" + to_string(length);
+		cout << "Start Cycling " << name << " payload: " << length << " bytes" << endl;
 	}
 	else
 		details += ", end_randomization_minutes=" + to_string(values[1]);
@@ -828,11 +839,18 @@ static void sendCyclingCommand(TemperatureReadbacks& temperatures, ICEA2045Devic
 		input, details, "", "interactive", "4", opcode2);
 	try
 	{
-		const auto result = start
-			? device.intermediateStartCycling(values[0], 0, static_cast<unsigned short>(values[1]),
-				static_cast<unsigned char>(values[2]), options).get()
-			: count == 2 ? device.intermediateTerminateCycling(values[0], static_cast<unsigned char>(values[1])).get()
-				: device.intermediateTerminateCycling(values[0]).get();
+		future<ResponseCodes> pending;
+		if (!start)
+			pending = count == 2 ? device.intermediateTerminateCycling(values[0], static_cast<unsigned char>(values[1]))
+				: device.intermediateTerminateCycling(values[0]);
+		else if (format == CyclingFormat::Legacy16)
+			// The fixed-length overload includes both randomization bytes and reserved Criticality.
+			pending = device.intermediateStartCycling(values[0], 0, static_cast<unsigned short>(values[1]),
+				static_cast<unsigned char>(values[2]), options.startRandomizationMinutes, options.endRandomizationMinutes, 0xff);
+		else
+			pending = device.intermediateStartCycling(values[0], 0, static_cast<unsigned short>(values[1]),
+				static_cast<unsigned char>(values[2]), options);
+		const auto result = pending.get();
 		const string status = queryCompletion(result);
 		const bool hasStatus = result.responesCode == ResponseCode::OK && result.hasIntermediateResponseCode;
 		logCtaEvent("command_completed", "outbound", command, status,
@@ -1586,14 +1604,35 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 			case 'Y':
 			{
 				const bool start = c == 'y';
-				cout << (start
-					? "Enter event ID, duration in minutes, and percent reduction (0-100).\n"
-					  "Optional trailing fields: start randomization, end randomization, cycle period (minutes).\n"
-					  "Examples: 42 60 75  or  42 60 75 0 0 30\n> "
-					: "Enter the event ID and optional end randomization in minutes (e.g. 42): ");
+				CyclingFormat format = CyclingFormat::Automatic;
 				string input;
-				if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
-				sendCyclingCommand(temperatures, *device, input, start);
+				if (start)
+				{
+					cout << "Start Autonomous Cycling\n"
+					        "1 - Automatic length (13, 14, 15 or 17 bytes)\n"
+					        "2 - Legacy fixed length (16 bytes)\n"
+					        "3 - Full CTA-2045-B (17 bytes, default period 60 minutes)\n"
+					        "Select format, or enter event ID, minutes and reduction % directly for automatic (e.g. 42 60 75).\n"
+					        "Blank cancels.\n> ";
+					if (!readCommand(ucm.restart, input, true)) { shutdown = true; break; }
+					if (input.empty()) break;
+					if (input == "1" || input == "2" || input == "3")
+					{
+						if (input == "2") format = CyclingFormat::Legacy16;
+						if (input == "3") format = CyclingFormat::Full17;
+						cout << "Enter event ID, duration in minutes and percent reduction (0-100).\n"
+						        "Optional trailing minutes: start randomization, end randomization"
+						     << (format == CyclingFormat::Legacy16 ? ".\n" : ", cycle period.\n")
+						     << "Example: 42 60 75\n> ";
+						if (!readCommand(ucm.restart, input, true)) { shutdown = true; break; }
+					}
+				}
+				else
+				{
+					cout << "Enter the event ID and optional end randomization in minutes (e.g. 42): ";
+					if (!readCommand(ucm.restart, input)) { shutdown = true; break; }
+				}
+				sendCyclingCommand(temperatures, *device, input, start, format);
 				break;
 			}
 

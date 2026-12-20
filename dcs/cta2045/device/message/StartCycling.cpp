@@ -137,14 +137,7 @@ StartCycling::StartCycling(unsigned int eventID, unsigned int startTimeUTCSince2
 	: StartCycling(eventID, startTimeUTCSince2000, durationInMinutes, dutyCycle,
 		options.startRandomizationMinutes, options.endRandomizationMinutes, 0xff)
 {
-	unsigned int payloadSize = 13;
-	if (options.cyclePeriodMinutes != 0)
-		payloadSize = 17;
-	else if (options.endRandomizationMinutes != 0)
-		payloadSize = 15;
-	else if (options.startRandomizationMinutes != 0)
-		payloadSize = 14;
-
+	const auto payloadSize = options.payloadSize();
 	const auto dataSize = sizeof(cea2045MessageHeader) + payloadSize;
 	const auto legacyDataSize = sizeof(m_msg) - sizeof(m_msg.checksum);
 	std::memcpy(m_variable, &m_msg, std::min(dataSize, legacyDataSize));

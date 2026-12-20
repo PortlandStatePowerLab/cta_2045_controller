@@ -185,7 +185,19 @@ def exercise_discovery(proc, port, late, schedule):
         assert seen.count(expected) == 1, seen
 
 
-def check_capability_readback(work, port, env):
+def check_interactive_commands(work, port, env):
+    start = bytes.fromhex("04 00 00 00 00 2A 00 00 00 00 00 3C 4B")
+    cycling = [
+        ("42 60 75", "automatic", b""),
+        ("1\n42 60 75 5", "automatic", bytes([5])),
+        ("1\n42 60 75 0 2", "automatic", bytes([0, 2])),
+        ("42 60 75 0 0 30", "automatic", bytes([0, 0, 255, 30])),
+        ("2\n42 60 75", "legacy", bytes([0, 0, 255])),
+        ("2\n42 60 75 4 5", "legacy", bytes([4, 5, 255])),
+        ("3\n42 60 75", "full", bytes([0, 0, 255, 60])),
+        ("3\n42 60 75 2 3 30", "full", bytes([2, 3, 255, 30])),
+    ]
+    starts = 0
     # Each tuple is one manual action, bit number, SET status, observed value and verification.
     # None withholds the SET reply or truncates the Device Information bitmap.
     cases = [(action, bit, 0, int(action == "v"), "match")
@@ -207,7 +219,9 @@ def check_capability_readback(work, port, env):
         try:
             invalid = "version\nxray\nv 6\nx\n\nv\n9\nx\n31\nv\n-1\nx\n1 2\nv\nabc\nx\n06\n"
             commands = "".join(f"{action}\n{bit}\n" for action, bit, *_ in cases)
-            proc.stdin.write((invalid + commands + "a\nv\n6").encode())
+            invalid_cycling = "y\n\ny\n4\ny\n2\n42 60 75 0 0 30\ny\n3\n42 60 75 0 0 0\n"
+            cycle_commands = "".join(f"y\n{entry}\n" for entry, _, _ in cycling)
+            proc.stdin.write((invalid_cycling + cycle_commands + invalid + commands + "a\nv\n6").encode())
             proc.stdin.flush()
             proc.stdin.close()  # An incomplete final selection must not write.
             deadline = time.monotonic() + 40
@@ -224,10 +238,15 @@ def check_capability_readback(work, port, env):
                     if len(serial) < size:
                         break
                     kind, payload = serial[1], bytes(serial[4:size-2])
+                    if kind == 2 and payload[:2] == bytes([4, 0]):
+                        assert serial[:size] == packet(2, start + cycling[starts][2]), payload
+                        starts += 1
                     del serial[:size]
                     reply = b""
                     if kind == 3 and payload:
                         reply = packet(3, bytes([25, 5]))
+                    elif kind == 2 and payload[:2] == bytes([4, 0]):
+                        reply = packet(2, bytes([4, 128, 6]))
                     elif kind == 1:
                         reply = basic(19, 1) if payload[0] == 18 else basic(3, payload[0])
                     elif kind == 2 and payload[:2] == bytes([1, 3]):
@@ -257,6 +276,15 @@ def check_capability_readback(work, port, env):
     assert proc.returncode == 0 and writes == len(cases) and reads == 2 * writes + 1
     with path.open(newline="") as source:
         rows = list(csv.DictReader(source))
+    assert starts == len(cycling)
+    for event in ("command_sent", "command_completed"):
+        commands = [r for r in rows if r["event"] == event and r["command"] == "start_cycling"]
+        assert len(commands) == len(cycling)
+        for row, (_, mode, suffix) in zip(commands, cycling):
+            assert f"format={mode}, payload_length={len(start + suffix)}" in row["details"]
+            if event == "command_completed":
+                assert row["result"] == "other_error"
+    print("PASS: automatic, legacy 16 and full 17 cycling frames, input validation and no replay")
     sets = [r for r in rows if r["event"] == "command_completed"
             and r["command"] == "set_capability_bit"]
     assert len(sets) == len(cases)
@@ -560,7 +588,7 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
         check_schedule_recovery(work, master, env)
         check_scheduled_outcomes(work, master, env)
         check_uncertain_wake(work, master, env)
-        check_capability_readback(work, master, env)
+        check_interactive_commands(work, master, env)
         env["CTA_EVENT_LOG_PATH"] = str(work / "events.csv")
         with subprocess.Popen([work / "controller"], cwd=work, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:

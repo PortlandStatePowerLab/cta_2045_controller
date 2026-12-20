@@ -1700,6 +1700,13 @@ static void checkAutonomousCycling()
     assert(port.sent.front() == makeFrame(0x08, 0x02, startNow));
     assert(started.get().intermediateResponseCode == 0);
 
+    const Bytes legacy{0x04, 0x00, 0, 0, 0, 42, 0, 0, 0, 0, 0, 60, 75, 0, 0, 0xff};
+    queueReplies({{0x04, 0x80, 6}});
+    auto fixed = device.intermediateStartCycling(42, 0, 60, 75, 0, 0, 0xff);
+    device.processNextRequest();
+    assert(port.sent.front() == makeFrame(0x08, 0x02, legacy));
+    assert(port.sent.size() == 2 && fixed.get().intermediateResponseCode == 6);
+
     options.cyclePeriodMinutes = 30;
     Bytes custom = startNow;
     custom.insert(custom.end(), {0, 0, 0xff, 30});
