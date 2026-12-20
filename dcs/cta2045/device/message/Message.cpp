@@ -181,6 +181,17 @@ void Message::setTierResponse(const TierValues& tier)
 	complete(result);
 }
 
+void Message::setCapabilityBitmap(std::uint32_t bitmap)
+{
+	ResponseCodes result{};
+	result.responesCode = ResponseCode::OK;
+	result.nak = LinkLayerNakCode::NONE;
+	result.hasIntermediateResponseCode = true;
+	result.hasCapabilityBitmap = true;
+	result.capabilityBitmap = bitmap;
+	complete(result);
+}
+
 void Message::setEfficiencyLevel(unsigned char level)
 {
 	ResponseCodes result{};

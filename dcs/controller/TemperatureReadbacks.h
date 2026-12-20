@@ -33,7 +33,7 @@ class TemperatureReadbacks {
     // Standalone manual reads have no discovery prerequisite.
     UCMImpl* peer = nullptr;
     unsigned offsetRevision = 0;
-    bool offsetEnabled() const;
+    bool offsetEnabled();
     std::string query(cea2045::ICEA2045DeviceUCM&, const TemperatureCheck&, bool setpoint);
 public:
     void rediscovered(UCMImpl&);
@@ -45,5 +45,5 @@ public:
     bool take(TemperatureCheck&, Clock::time_point now);
     void runDue(cea2045::ICEA2045DeviceUCM&);
     void pair(cea2045::ICEA2045DeviceUCM&, const TemperatureCheck&);
-    bool enabled() const { return setpoints || offsetEnabled(); }
+    bool enabled() { return setpoints || offsetEnabled(); }
 };

@@ -454,6 +454,8 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 				m_capabilities = (m_capabilities << 8) | payload[i];
 			m_knownCapabilities = UINT32_MAX;
 			m_capabilityGeneration = m_processMessage->recoveryGeneration();
+			response->setCapabilityBitmap(m_capabilities);
+			return true;
 		}
 		if (valid && (getEfficiency || getTier))
 		{

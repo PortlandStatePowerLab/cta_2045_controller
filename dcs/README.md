@@ -532,6 +532,12 @@ bitmap. A failed refresh leaves support unknown. Only a matched successful
 Device Information reply can restore the Tier, Efficiency and Advanced
 Load Up permissions.
 
+After an interactive `v` or `x` write, the controller requests Device
+Information once to verify bit 6 (11.1.1.2 and 11.1.1.3). Check both the
+SET result and the separate `capability_readback` events. A matching
+value may already have been present before the request. The controller
+never retries the write or starts an Advanced Load Up event to test it.
+
 Look for `get_sgd_efficiency_level` and `set_sgd_efficiency_level` in
 `cta_events.csv`. The argument column contains the returned GET level or
 requested SET level. The raw reply label is `sgd_efficiency_level_reply`.

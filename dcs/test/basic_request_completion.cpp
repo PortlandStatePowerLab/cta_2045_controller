@@ -713,7 +713,9 @@ static void checkCapabilityRefresh()
         port.replyOnSend.insert(port.replyOnSend.end(), frame.begin(), frame.end());
         auto request = device.intermediateGetDeviceInformation();
         device.processNextRequest();
-        assert(request.get().responesCode == ResponseCode::OK);
+        const auto result = request.get();
+        assert(result.responesCode == ResponseCode::OK && result.hasCapabilityBitmap);
+        assert(result.capabilityBitmap == (0x100u | bits));
         assert(ucm.offsetSupport() == ((bits & 8) != 0));
     };
     const auto unknown = [&]() {
@@ -743,7 +745,8 @@ static void checkCapabilityRefresh()
     port.replyOnSend = {6, 0};
     auto missing = device.intermediateGetDeviceInformation();
     device.processNextRequest();
-    assert(missing.get().responesCode == ResponseCode::TIMEOUT);
+    const auto timeout = missing.get();
+    assert(timeout.responesCode == ResponseCode::TIMEOUT && !timeout.hasCapabilityBitmap);
     unknown();
     refresh(0x4A);
     auto probe = device.querySuportDataLinkMessages();
@@ -1761,7 +1764,7 @@ static void checkAdvancedLoadUp()
     exchangeFrames(device.intermediateSetCapabilityBit(6, false), {{1, 0x83, 0}});
     blocked(ResponseCode::CAPABILITY_UNKNOWN);
     exchangeFrames(device.intermediateGetDeviceInformation(), {info});
-    exchangeFrames(device.intermediateGetDeviceInformation(), {{1, 0x81, 1}});
+    assert(!exchangeFrames(device.intermediateGetDeviceInformation(), {{1, 0x81, 1}}).hasCapabilityBitmap);
     blocked(ResponseCode::CAPABILITY_UNKNOWN);
     exchangeFrames(device.intermediateGetDeviceInformation(), {info});
     auto shortInfo = info;
@@ -2309,6 +2312,16 @@ static void checkTemperatureReadbacks()
         reads.rediscovered(ucm); // Legacy peer without Device Information.
         reads.runDue(dev);
         assert(dev.requests == (std::vector<int>{-2, -1}));
+        for (int bit : {0, 8, 0}) {
+            dev.requests.clear();
+            ucm.invalidateCapabilities();
+            cea2045DeviceInfoResponse refreshed{};
+            refreshed.length = htobe16(15);
+            refreshed.capability[3] = bit;
+            ucm.processDeviceInfoResponse(&refreshed);
+            reads.pair(dev, job);
+            assert(dev.requests == (bit ? std::vector<int>{-2, -1} : std::vector<int>{-2}));
+        }
     }
     TemperatureDevice dev;
     TemperatureCheck verify(start, "post_command", "offset1");

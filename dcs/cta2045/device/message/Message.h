@@ -110,6 +110,7 @@
 #include "../../message/ActivationReply.h"
 #include "../../message/UserPreference.h"
 
+#include <cstdint>
 #include <future>
 #include <vector>
 
@@ -158,6 +159,8 @@ struct ResponseCodes
 	TierValues tier;
 	std::vector<CommodityUpdate> commodityUpdates;
 	int efficiencyLevel = -1; // Present only for a successful SGD efficiency GET.
+	bool hasCapabilityBitmap = false;
+	std::uint32_t capabilityBitmap = 0;
 };
 
 class Message
@@ -200,6 +203,7 @@ public:
 	void setCommodityUpdates(const unsigned char* payload, unsigned length);
 	void setTierResponse(const TierValues& tier);
 	void setEfficiencyLevel(unsigned char level);
+	void setCapabilityBitmap(std::uint32_t bitmap);
 	void setResponseCodeNak(LinkLayerNakCode nak, unsigned char raw);
 	void setResponseCodeNak(LinkLayerNakCode nak) { setResponseCodeNak(nak, static_cast<unsigned char>(nak)); }
 

@@ -185,6 +185,81 @@ def exercise_discovery(proc, port, late, schedule):
         assert seen.count(expected) == 1, seen
 
 
+def check_capability_readback(work, port, env):
+    # Each tuple is one manual action, SET status, observed bit and verification.
+    # None withholds the SET reply or truncates the Device Information bitmap.
+    cases = [("v", 0, 1, "match"), ("x", 0, 0, "match"),
+             ("v", 0, 0, "mismatch"), ("x", 2, 1, "mismatch"),
+             ("v", None, 1, "match"), ("x", 0, None, "unavailable")]
+    path = work / "capability.csv"
+    serial = bytearray()
+    writes = reads = 0
+    with (work / "capability.log").open("wb") as log, subprocess.Popen(
+            [work / "controller", "--outside-comm=manual", "--simple-time-sync=manual"],
+            cwd=work, env=dict(env, CTA_EVENT_LOG_PATH=str(path)),
+            stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT) as proc:
+        try:
+            proc.stdin.write(("".join(case[0] + "\n" for case in cases) + "a\nq\n").encode())
+            proc.stdin.flush()
+            deadline = time.monotonic() + 40
+            while proc.poll() is None:
+                assert time.monotonic() < deadline, (writes, reads)
+                if not select.select([port], [], [], 0.2)[0]:
+                    continue
+                serial.extend(os.read(port, 4096))
+                while len(serial) >= 4:
+                    if serial[0] in (6, 21):
+                        del serial[:2]
+                        continue
+                    size = 6 + int.from_bytes(serial[2:4], "big")
+                    if len(serial) < size:
+                        break
+                    kind, payload = serial[1], bytes(serial[4:size-2])
+                    del serial[:size]
+                    reply = b""
+                    if kind == 3 and payload:
+                        reply = packet(3, bytes([25, 5]))
+                    elif kind == 1:
+                        reply = basic(19, 1) if payload[0] == 18 else basic(3, payload[0])
+                    elif kind == 2 and payload[:2] == bytes([1, 3]):
+                        assert reads == writes + 1  # Includes the startup GET.
+                        action, status, _, _ = cases[writes]
+                        assert payload == bytes([1, 3, 6, int(action == "v")])
+                        writes += 1
+                        if status is not None:
+                            reply = packet(2, bytes([1, 131, status]))
+                    elif kind == 2 and payload == bytes([1, 1]):
+                        assert reads == writes
+                        bit = cases[reads - 1][2] if reads else 0
+                        info = bytes([1, 129]) + bytes(12)
+                        if bit is not None:
+                            info += bytes([bit << 6])
+                        reply = packet(2, info)
+                        reads += 1
+                    elif kind == 2 and payload:
+                        assert payload[:2] != bytes([12, 0]), "stale Advanced Load Up permission"
+                        reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
+                    os.write(port, bytes([6, 0]) + reply)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    assert proc.returncode == 0 and writes == len(cases) and reads == writes + 1
+    with path.open(newline="") as source:
+        rows = list(csv.DictReader(source))
+    sets = [r["result"] for r in rows if r["event"] == "command_completed"
+            and r["command"] == "set_capability_bit"]
+    assert sets == ["success", "success", "success", "bad_value", "timeout", "success"], sets
+    checks = [r for r in rows if r["event"] == "verification_completed"
+              and r["source"] == "capability_readback"]
+    assert [r["result"] for r in checks] == [case[3] for case in cases], checks
+    for row, (action, _, observed, _) in zip(checks, cases):
+        assert row["argument"] == "bit=6 requested=" + str(int(action == "v"))
+        assert ("observed=" + str(observed) if observed is not None else
+                "readback=invalid_response") in row["details"]
+    assert b"Advanced Load Up: capability_unknown" in (work / "capability.log").read_bytes()
+    print("PASS: manual bit 6 writes, independent verification, no replay or stale permission")
+
+
 def check_scheduled_outcomes(work, port, env):
     ack = bytes([6, 0])
     damaged = bytearray(basic(3, 1))
@@ -452,6 +527,7 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
         check_schedule_recovery(work, master, env)
         check_scheduled_outcomes(work, master, env)
         check_uncertain_wake(work, master, env)
+        check_capability_readback(work, master, env)
         env["CTA_EVENT_LOG_PATH"] = str(work / "events.csv")
         with subprocess.Popen([work / "controller"], cwd=work, env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:

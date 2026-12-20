@@ -433,10 +433,27 @@ reply advertising bit 6 (payload byte 15, mask `0x40`). A clear bit returns
 refreshes and delayed GETs. A blocked scheduled SET creates no follow-up GET.
 Basic Load Up is independent of this check.
 
-Sending a bitmap write invalidates the targeted bit even if the reply is
-lost. After `v` or `x`, bit 6 remains unknown until successful rediscovery
-or a fresh controller startup reads Device Information. There is no automatic
-readback after a bitmap write.
+Sending a bitmap write invalidates the targeted bit. After an interactive
+`v` or `x` exchange, the controller queues one GetInformation (`01 01`),
+including after rejection, missing acknowledgment, timeout or malformed
+reply. Local blocks, write errors, detected disconnects and pending reboots
+skip verification. The controller never repeats the SET.
+
+Check `command_completed` for the original SET status. The separate
+`verification_completed` event with source `capability_readback` compares
+the requested bit to the matched `01 81` response.
+
+| Result | Meaning |
+| --- | --- |
+| `match` | The reported value matches the request. It may already have been set. |
+| `mismatch` | The heater reports the opposite value. The reported bitmap governs subsequent commands. |
+| `unavailable` | No valid bitmap was returned. Check the readback status in `details`. |
+
+An unsuccessful Device Information refresh leaves bitmap-dependent commands
+blocked until a valid refresh. A successful readback also updates bit 3 for
+future automatic offset checks without scheduling additional temperature polls.
+Verification reads the setting only. It does not issue a load command or
+establish that equipment and consent requirements for enablement are met.
 
 When the heater sends Get UTC Time (`02 00`), the controller replies with
 `02 80`, using the synchronized Linux clock and the current

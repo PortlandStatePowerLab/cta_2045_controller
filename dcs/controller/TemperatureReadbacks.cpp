@@ -72,12 +72,19 @@ void TemperatureReadbacks::runDue(ICEA2045DeviceUCM& dev)
     if (take(check, Clock::now())) pair(dev, check);
 }
 
-bool TemperatureReadbacks::offsetEnabled() const
+bool TemperatureReadbacks::offsetEnabled()
 {
-    if (!offsets || !peer) return offsets;
+    if (!peer) return offsets;
     unsigned current;
-    peer->offsetSupport(&current);
-    return current == offsetRevision;
+    const int support = peer->offsetSupport(&current);
+    // Interactive bitmap verification can refresh Device Information outside
+    // rediscovery. Adopt its bit 3 on the service thread without adding polls.
+    if (current != offsetRevision)
+    {
+        offsetRevision = current;
+        offsets = support == 1;
+    }
+    return offsets;
 }
 
 void TemperatureReadbacks::rediscovered(UCMImpl& ucm)

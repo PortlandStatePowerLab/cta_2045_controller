@@ -351,6 +351,40 @@ static chrono::steady_clock::time_point syncUtcTime(ICEA2045DeviceUCM& device, c
 	return retry;
 }
 
+static void verifyAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
+{
+	const string argument = string("bit=6 requested=") + (enabled ? "1" : "0");
+	const string source = "capability_readback";
+	logCtaEvent("verification_sent", "outbound", "device_information", "pending",
+		argument, "", "", source, "1", "1");
+	try
+	{
+		const auto reply = device.intermediateGetDeviceInformation().get();
+		const string status = queryCompletion(reply);
+		string verification = "unavailable";
+		string details = "readback=" + status;
+		if (reply.hasCapabilityBitmap)
+		{
+			const bool actual = (reply.capabilityBitmap & 0x40) != 0;
+			verification = actual == enabled ? "match" : "mismatch";
+			details += string(" observed=") + (actual ? "1" : "0");
+		}
+		logCtaEvent("verification_completed", "outbound", "device_information", verification,
+			argument, details, "", source, "1", "1",
+			reply.responesCode == ResponseCode::NAK ? to_string(reply.linkNakByte) : "", "", "", "",
+			reply.hasIntermediateResponseCode ? to_string(reply.intermediateResponseCode) : "",
+			reply.hasIntermediateResponseCode ? status : "");
+		cout << "Advanced Load Up capability verification: " << verification
+		     << " (" << argument << " " << details << ")" << endl;
+	}
+	catch (const exception& error)
+	{
+		logCtaEvent("verification_completed", "outbound", "device_information", "unavailable",
+			argument, error.what(), "", source, "1", "1");
+		cout << "Advanced Load Up capability verification unavailable: " << error.what() << endl;
+	}
+}
+
 static void setAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
 {
 	constexpr unsigned char bit = 6;
@@ -368,6 +402,21 @@ static void setAdvancedLoadUpCapability(ICEA2045DeviceUCM& device, bool enabled)
 			argument, "", "", "interactive", "1", "3", "", "", "", "",
 			hasStatus ? to_string(result.intermediateResponseCode) : "", hasStatus ? status : "");
 		cout << "Set Capability Bitmap: " << status << endl;
+		// Observe the current setting even after rejection or a lost reply.
+		// Never replay the SET or query a disconnected/rebooting peer.
+		switch (result.responesCode)
+		{
+		case ResponseCode::OK:
+		case ResponseCode::NAK:
+		case ResponseCode::NO_ACK_RECEIVED:
+		case ResponseCode::BAD_CRC:
+		case ResponseCode::INVALID_RESPONSE:
+		case ResponseCode::TIMEOUT:
+			verifyAdvancedLoadUpCapability(device, enabled);
+			break;
+		default:
+			break;
+		}
 	}
 	catch (const exception& error)
 	{
