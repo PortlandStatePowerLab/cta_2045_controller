@@ -411,6 +411,18 @@ capability bit 6. The menu reports the status from the matching three-byte
 `01 83` reply. Requests, replies, and completion are recorded in
 `cta_events.csv`. A Link ACK alone does not confirm the setting changed.
 
+Advanced Load Up GET and SET require a matched, successful Device Information
+reply advertising bit 6 (payload byte 15, mask `0x40`). A clear bit returns
+`capability_unsupported`. Missing or invalid information returns
+`capability_unknown`. Both results prevent transmission, including Wake
+refreshes and delayed GETs. A blocked scheduled SET creates no follow-up GET.
+Basic Load Up is independent of this check.
+
+Sending a bitmap write invalidates the targeted bit even if the reply is
+lost. After `v` or `x`, bit 6 remains unknown until successful rediscovery
+or a fresh controller startup reads Device Information. There is no automatic
+readback after a bitmap write.
+
 When the heater sends Get UTC Time (`02 00`), the controller replies with
 `02 80`, using the synchronized Linux clock and the current
 `/usr/share/zoneinfo/leap-seconds.list` from the station's `tzdata` package.

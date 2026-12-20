@@ -106,6 +106,7 @@
 
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <future>
 #include <thread>
@@ -142,8 +143,14 @@ private:
 	enum class Support { Unknown, Supported, Unsupported };
 	Support m_dataLinkSupport = Support::Unknown;
 	Support m_intermediateSupport = Support::Unknown;
-	Support m_efficiencySupport = Support::Unknown;
-	Support m_tierSupport = Support::Unknown;
+	std::uint32_t m_capabilities = 0;
+	std::uint32_t m_knownCapabilities = 0;
+	Support capabilitySupport(unsigned bit) const
+	{
+		const auto mask = std::uint32_t{1} << bit;
+		if (!(m_knownCapabilities & mask)) return Support::Unknown;
+		return (m_capabilities & mask) ? Support::Supported : Support::Unsupported;
+	}
 	unsigned int m_peerMaxPayloadBytes = 0;
 	bool m_discardUntilIdle = false;
 

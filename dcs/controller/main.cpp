@@ -1148,12 +1148,15 @@ static SessionResult runSession(CEA2045SerialPort& sp, bool scheduleEnabled,
 					unsigned short value = 10;      // 5 x 100Wh = 0.5 kWh
 					unsigned char units = 0x03;    // 1000Wh units
 					
-					std::cout << "Advanced Load Up initiated with spec values..." << std::endl;
-					temperatures.command(grid.command(*device, {c, duration, value, units, false, 0}), c, duration, "");
+					const auto result = grid.command(*device, {c, duration, value, units, false, 0});
+					cout << "Advanced Load Up: " << queryCompletion(result) << endl;
+					if (result.responesCode == ResponseCode::CAPABILITY_UNKNOWN ||
+					    result.responesCode == ResponseCode::CAPABILITY_UNSUPPORTED) break;
+					temperatures.command(result, c, duration, "");
 					cout << "Loading..."<< endl;
 					if (!waitForDelay(ucm.restart, 15)) break;
 
-					cout << "Querying operational state after CRITICAL PEAK EVENT..." << endl;
+					cout << "Querying operational state after Advanced Load Up..." << endl;
 					device->basicQueryOperationalState().get();
 				}
 				break;

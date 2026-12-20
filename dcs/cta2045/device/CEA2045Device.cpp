@@ -179,7 +179,8 @@ static void observeLinkFrame(IProcessMessage* processor, cea2045MessageHeader* h
 
 void CEA2045Device::resetNegotiation()
 {
-	m_dataLinkSupport = m_intermediateSupport = m_efficiencySupport = m_tierSupport = Support::Unknown;
+	m_dataLinkSupport = m_intermediateSupport = Support::Unknown;
+	m_knownCapabilities = 0;
 	m_peerMaxPayloadBytes = 0;
 }
 
@@ -439,13 +440,13 @@ bool CEA2045Device::processResponse(cea2045MessageHeader *messageHeader, Message
 	else if (messageHeader->isIntermediateMessage())
 	{
 		const bool valid = m_processMessage->processIntermediateMessage(m_linkLayer, messageHeader);
-		if (requestCode == MessageCode::DEVICE_INFORMATION_REQUEST && length >= 3 && payload[2] == 0)
+		if (requestCode == MessageCode::DEVICE_INFORMATION_REQUEST && valid && length >= 15 && payload[2] == 0)
 		{
-			// Section 22.4.1.1.19: bit 8 of the big-endian capability bitmap (bytes 12-15).
-			m_tierSupport = length < 15 ? Support::Unknown :
-				(payload[14] & 2) ? Support::Supported : Support::Unsupported;
-			m_efficiencySupport = length < 15 ? Support::Unknown :
-				(payload[13] & 1) ? Support::Supported : Support::Unsupported;
+			// 11.1.1.2: payload bytes 12-15, most significant byte first.
+			m_capabilities = 0;
+			for (unsigned i = 11; i <= 14; ++i)
+				m_capabilities = (m_capabilities << 8) | payload[i];
+			m_knownCapabilities = UINT32_MAX;
 		}
 		if (valid && (getEfficiency || getTier))
 		{
@@ -752,7 +753,7 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 	if (request->getMessageCode() == MessageCode::MAX_PAYLOAD_REQUEST)
 	{
 		m_peerMaxPayloadBytes = 0;
-		m_efficiencySupport = m_tierSupport = Support::Unknown;
+		m_knownCapabilities = 0;
 	}
 
 	if (request->getNumBytes() >= static_cast<int>(sizeof(cea2045MessageHeader)))
@@ -768,9 +769,12 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 		const auto code = request->getMessageCode();
 		Support capability = Support::Supported;
 		if (code == MessageCode::GET_SGD_EFFICIENCY_LEVEL || code == MessageCode::SET_SGD_EFFICIENCY_LEVEL)
-			capability = m_efficiencySupport;
+			capability = capabilitySupport(8);
 		if (code == MessageCode::GET_TIER_REQUEST || code == MessageCode::SET_TIER_REQUEST)
-			capability = m_tierSupport;
+			capability = capabilitySupport(1);
+		// 22.4.1.1.19 covers both GET and SET, including Wake and delayed reads.
+		if (code == MessageCode::GET_ADVANCED_LOAD_UP_REQUEST || code == MessageCode::ADVANCED_LOAD_UP_REQUEST)
+			capability = capabilitySupport(6);
 		if (capability != Support::Supported)
 		{
 			request->setResponseCode(capability == Support::Unknown ?
@@ -790,6 +794,15 @@ void CEA2045Device::processNextRequest(ReceiveBuffer &buffer)
 			request->setResponseCode(ResponseCode::PAYLOAD_NOT_NEGOTIATED);
 			return;
 		}
+	}
+
+	// A failed refresh or an uncertain bitmap write must not leave stale permission.
+	if (request->getMessageCode() == MessageCode::DEVICE_INFORMATION_REQUEST)
+		m_knownCapabilities = 0;
+	if (request->getMessageCode() == MessageCode::SET_CAPABILITY_BIT_REQUEST)
+	{
+		const unsigned bit = request->getBuffer()[sizeof(cea2045MessageHeader) + 2];
+		if (bit < 32) m_knownCapabilities &= ~(std::uint32_t{1} << bit);
 	}
 
 	if (auto *group = dynamic_cast<RelativePriceGroup *>(request.get()))

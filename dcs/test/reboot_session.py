@@ -136,8 +136,9 @@ def exercise_discovery(proc, port, late, schedule):
                 if late and payload[:2] == bytes([2, 0]):
                     # UTC refresh follows rediscovery. Submit a fresh schedule row.
                     with schedule.open("a") as rows:
-                        rows.write("1,o,0,after_start,,,\n")
+                        rows.write("1,a,10,blocked_advanced,20,0,\n1,o,0,after_start,,,\n")
                 if payload[:2] == bytes([12, 0]):
+                    assert not late, "Advanced Load Up sent with clear bit 6"
                     advanced.append("GET" if len(payload) == 2 else "SET")
                     assert advanced in (["SET"], ["SET", "GET"]), advanced
                     reply = packet(2, bytes([12, 128, 0]) if len(payload) > 2 else
@@ -152,7 +153,11 @@ def exercise_discovery(proc, port, late, schedule):
                     if not late and seen.count((2, payload)) == 1:
                         os.write(port, bytes([21, 3]))
                         continue
-                    reply = packet(2, bytes([1, 129]) + bytes(14))
+                    info = bytearray(16)
+                    info[:2] = bytes([1, 129])
+                    if not late:
+                        info[14] = 0x40
+                    reply = packet(2, bytes(info))
                 else:
                     reply = packet(2, bytes([payload[0], payload[1] | 128, 1]))
             os.write(port, bytes([6, 0]) + reply)
@@ -494,6 +499,9 @@ extern "C" int __wrap_rename(const char* from, const char* to) {
                 print("PASS: periodic retries, one state completion and one commodity row")
                 print("PASS: Device Information retry without UTC replay")
         events = (work / "late.csv").read_text()
+        assert events.count(",blocked_advanced,command_completed,outbound,advanced_load_up,capability_unsupported,") == 1
+        assert ",blocked_advanced,verification_" not in events
+        print("PASS: clear bit 6 blocked scheduled Advanced Load Up without a delayed GET")
         retries = [line for line in events.splitlines() if ",discovery_retry," in line]
         assert len(retries) == 9, retries
         for line in retries:

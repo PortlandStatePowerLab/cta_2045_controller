@@ -1642,6 +1642,41 @@ static void checkAdvancedLoadUp()
             assert(port.sent[i] == ack);
         return result.get();
     };
+    const auto blocked = [&](ResponseCode expected) {
+        port.sent.clear();
+        auto read = device.intermediateGetAdvancedLoadUp();
+        device.processNextRequest();
+        assert(read.get().responesCode == expected);
+        auto write = device.intermediateSetAdvancedLoadUp(60, 5, 2, 1);
+        device.processNextRequest();
+        assert(write.get().responesCode == expected && port.sent.empty());
+    };
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
+    Bytes info(15, 0);
+    info[0] = 1;
+    info[1] = 0x81;
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    blocked(ResponseCode::CAPABILITY_UNSUPPORTED);
+    info[11] = info[12] = info[13] = 0xFF;
+    info[14] = 0xBF; // Every bit except bit 6, including reserved bits.
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    info[7] = 0x80; // Manufacturer-defined device type.
+    info[14] = 0x40;
+    exchangeFrames(device.intermediateGetPresentTemperature(), {info, temperature});
+    blocked(ResponseCode::CAPABILITY_UNSUPPORTED);
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    exchangeFrames(device.intermediateSetCapabilityBit(6, false), {{1, 0x83, 0}});
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    exchangeFrames(device.intermediateGetDeviceInformation(), {{1, 0x81, 1}});
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
+    auto shortInfo = info;
+    shortInfo.pop_back();
+    assert(exchangeFrames(device.intermediateGetDeviceInformation(), {shortInfo}).responesCode
+           == ResponseCode::INVALID_RESPONSE);
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
+    exchangeFrames(device.intermediateGetDeviceInformation(), {info});
     const auto get = [&](std::initializer_list<Bytes> replies) {
         auto result = exchangeFrames(device.intermediateGetAdvancedLoadUp(), replies);
         assert(port.sent.front() == makeFrame(0x08, 0x02, {0x0C, 0}));
@@ -1673,6 +1708,8 @@ static void checkAdvancedLoadUp()
         bool valid = length == 8 || length == 9 || length == 13 || (length >= 17 && length <= 19);
         assert(get({payload}).responesCode == (valid ? ResponseCode::OK : ResponseCode::INVALID_RESPONSE));
     }
+    negotiatePayload(device, port);
+    blocked(ResponseCode::CAPABILITY_UNKNOWN);
     std::ifstream file("load_up_events.csv");
     std::ostringstream contents;
     contents << file.rdbuf();

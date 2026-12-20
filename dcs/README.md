@@ -519,6 +519,12 @@ transmitting either command. A clear bit produces `capability_unsupported`.
 A missing bitmap produces `capability_unknown`. Support for GET alone is
 valid. A SET may return `command_not_implemented` while GET remains available.
 
+Advanced Load Up GET and SET require bit 6 (CTA-2045-B 22.4.1.1.19).
+The same local results apply when bit 6 is clear or unknown. The library
+checks the matched Device Information bitmap at dispatch for interactive,
+scheduled, verification and Wake requests. Basic Load Up remains available
+independently of bit 6. See controller/README.md for bitmap write behavior.
+
 Look for `get_sgd_efficiency_level` and `set_sgd_efficiency_level` in
 `cta_events.csv`. The argument column contains the returned GET level or
 requested SET level. The raw reply label is `sgd_efficiency_level_reply`.
